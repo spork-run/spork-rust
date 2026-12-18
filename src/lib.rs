@@ -368,4 +368,30 @@ mod tests {
             assert!(!verify_webhook_signature(body, &h, secret, 300, Some(ts + 5)));
         }
     }
+
+    #[tokio::test]
+    async fn test_refuses_302_redirect_without_leaking_auth() {
+        let (trap_base, trap_captured) = spawn_mock(vec![(200, "", "leaked")]).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let loc = format!("{trap_base}/steal");
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nFound"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+
+        let client = SporkClient::builder("spork_live_secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let err = client.get_balance().await.unwrap_err();
+        assert_eq!(err.status(), Some(302));
+        assert_eq!(trap_captured.lock().unwrap().len(), 0);
+    }
 }

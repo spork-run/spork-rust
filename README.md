@@ -42,6 +42,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## File Uploads, Raw Captions & Error Helpers
+
+- `SporkClient::from_env()` (or `SporkClient::builder("")`) reads `SPORK_API_KEY` from the environment.
+- Multipart uploads: `remove_background_file`, `remove_background_file_binary`, `image_transform_file`, `image_transform_file_binary`, `transcribe_file`, `transcribe_file_raw`.
+- Raw SRT/VTT/text captions: `transcribe_raw` and `transcribe_file_raw` return `RawTextResult`.
+- Queue-worker helpers on `SporkError`: `is_retryable()`, `is_rate_limited()`, `is_insufficient_credits()`.
+
 ## Live Smoke Test
 
 ```bash

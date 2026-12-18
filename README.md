@@ -1,6 +1,8 @@
 # spork-run (Rust)
 
 [![CI](https://github.com/spork-run/spork-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-rust/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/spork-run?color=2557d6)](https://crates.io/crates/spork-run)
+[![docs.rs](https://img.shields.io/docsrs/spork-run)](https://docs.rs/spork-run)
 [![unsafe](https://img.shields.io/badge/unsafe-forbid-2557d6.svg)](https://spork.run/sdk/rust)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B%20%C2%B7%20rustls-141413.svg)](https://spork.run/sdk/rust)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
@@ -26,6 +28,8 @@ Compiles with `#![forbid(unsafe_code)]` and pure-Rust `rustls-ring` TLS by defau
 ```bash
 cargo add spork-run
 ```
+
+Published on [crates.io](https://crates.io/crates/spork-run) · API docs on [docs.rs](https://docs.rs/spork-run) · Full docs at [spork.run/sdk/rust](https://spork.run/sdk/rust)
 
 ## Quickstart
 

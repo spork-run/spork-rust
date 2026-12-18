@@ -1,24 +1,23 @@
 # spork-run (Rust)
 
-Official async Rust SDK for [Spork API](https://spork.run) — 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Async Rust SDK for the [Spork API](https://spork.run).
 
-- **Async-first (`tokio` + `reqwest` with `rustls-tls`)** — zero OpenSSL system dependency.
-- **Drop-in `reqwest::Client`** — pass `.http_client(client)` for proxies, middleware, or custom TLS.
-- **Safe retries** — retries `429` (respecting `Retry-After`) and `502`/`503` only on `GET` or calls with an `Idempotency-Key`.
-- **Concurrency helper** — `spork_run::batch(items, 8, worker)` preserves order under a semaphore cap.
-- **Zero-storage binary mode** — stream PDF, PNG, WebP, and AVIF bytes directly with `"store": false`.
+- Typed request/response structs and enums generated from `https://api.spork.run/openapi.json`.
+- Custom `reqwest::Client` via `SporkClient::builder(key).http_client(client)`.
+- Refuses automatic 3xx redirects by default.
+- Safe `429` (`Retry-After`) and `502`/`503` retries on `GET` or idempotent tool calls.
+- Bounded-concurrency `spork_run::batch` helper and constant-time `verify_webhook_signature`.
 
 ## Install
 
 ```bash
-cargo add spork-run serde_json
+cargo add spork-run
 ```
 
 ## Quickstart
 
 ```rust
-use serde_json::json;
-use spork_run::SporkClient;
+use spork_run::{ScreenshotWebsiteRequest, SporkClient, ViewportPreset};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,23 +27,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let shot = spork
         .screenshot(
-            json!({
-                "url": "https://stripe.com",
-                "viewport_preset": "desktop",
-                "block_banners": true
-            }),
+            &ScreenshotWebsiteRequest {
+                url: Some("https://stripe.com".into()),
+                viewport_preset: Some(ViewportPreset::Desktop.as_str().into()),
+                block_banners: Some(true),
+                ..Default::default()
+            },
             None,
         )
         .await?;
 
-    println!("{} ({} credits)", shot["url"], shot["credits_used"]);
+    println!("{:?} ({} credits)", shot.url, shot.credits_used);
     Ok(())
 }
 ```
 
+## Live Smoke Test
+
+```bash
+SPORK_API_KEY=spork_live_... cargo run --example smoke
+```
+
 ## Links
 
-- Docs & API Reference: https://spork.run/docs/quickstart
-- OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
-- MCP Server: https://spork.run/mcp
+- Docs: https://spork.run/docs/quickstart
+- OpenAPI 3.1: https://api.spork.run/openapi.json
 - License: MIT

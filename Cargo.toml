@@ -2,9 +2,10 @@
 name = "spork-run"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
-description = "Official async Rust SDK for Spork API: screenshots, Markdown, JSON extraction, HTML to PDF, background removal, image transforms, audio transcription, and FLUX.2 image generation."
+rust-version = "1.80"
+description = "Async Rust SDK for the Spork API."
 license = "MIT"
+authors = ["Spork (Family Media LLC) <dev@spork.run>"]
 homepage = "https://spork.run/sdk/rust"
 repository = "https://github.com/spork-run/spork-rust"
 documentation = "https://docs.rs/spork-run"
@@ -12,17 +13,12 @@ keywords = ["spork", "screenshot", "pdf", "markdown", "ai-agents"]
 categories = ["api-bindings", "web-programming::http-client"]
 
 [dependencies]
-bytes = "1"
-hex = "0.4"
-hmac = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hmac = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-subtle = "2"
-thiserror = "2"
+sha2 = "0.11"
 tokio = { version = "1", features = ["sync", "time"] }
-url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

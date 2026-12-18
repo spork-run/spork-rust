@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Official Rust SDK for the [Spork](https://spork.run) media and web API.
 //!
 //! ```no_run

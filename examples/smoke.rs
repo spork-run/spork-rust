@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use spork_run::{
-    batch_settled, AspectRatio, CallOptions, EstimateCostRequest, FluxModel, HtmlToPdfRequest,
-    ScreenshotWebsiteRequest, SporkClient, SporkError, Tool, UrlToMarkdownRequest, ViewportPreset,
+    batch_settled, AspectRatio, CallOptions, EstimateCostRequest, FluxModel, GenerateImageRequest,
+    HtmlToPdfRequest, RemoveBackgroundRequest, ScreenshotWebsiteRequest, SporkClient, SporkError,
+    Tool, TranscribeAudioRequest, UrlToJsonRequest, UrlToMarkdownRequest, ViewportPreset,
 };
 
 const TINY_PNG: &[u8] = &[
@@ -133,6 +134,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let purged = client.delete_job(&shot.job_id).await?;
     assert!(purged.purged);
     println!("9. delete_job: purged={} r2_deleted={}", purged.purged, purged.r2_deleted);
+
+    let cutout = client
+        .remove_background_binary(
+            &RemoveBackgroundRequest {
+                image_url: Some("https://spork.run/samples/lamp.jpg".into()),
+                store: Some(false),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    assert!(cutout.data.starts_with(b"\x89PNG"));
+    println!("10. remove_background_binary: bytes={} job_id={:?}", cutout.data.len(), cutout.job_id);
+
+    let srt = client
+        .transcribe_raw(
+            &TranscribeAudioRequest {
+                audio_url: Some("https://spork.run/samples/jfk-moon.mp3".into()),
+                response_format: Some("srt".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    assert!(srt.text.contains("-->"));
+    println!("11. transcribe_raw (SRT): chars={} job_id={:?}", srt.text.len(), srt.job_id);
+
+    let extracted = client
+        .url_to_json(
+            &UrlToJsonRequest {
+                url: "https://example.com".into(),
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": { "title": { "type": "string" } },
+                    "required": ["title"]
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    assert!(extracted.data.is_object());
+    println!("12. url_to_json: job_id={} data={}", extracted.job_id, extracted.data);
+
+    if bal.tier != "free" {
+        let gen = client
+            .generate_image_binary(
+                &GenerateImageRequest {
+                    prompt: "minimalist yellow spork icon on white background".into(),
+                    model: Some(FluxModel::Klein4b.as_str().into()),
+                    aspect_ratio: Some(AspectRatio::Ratio1x1.as_str().into()),
+                    store: Some(false),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?;
+        assert!(gen.data.len() > 500);
+        println!("13. generate_image_binary (FLUX.2): bytes={} job_id={:?}", gen.data.len(), gen.job_id);
+    } else {
+        println!("13. generate_image_binary (FLUX.2): skipped on tier=free");
+    }
 
     println!("ALL LIVE SMOKE CHECKS PASSED");
     Ok(())

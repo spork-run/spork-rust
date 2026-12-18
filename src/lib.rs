@@ -40,7 +40,9 @@ mod tests {
     use hmac::{Hmac, KeyInit, Mac};
     use serde_json::json;
     use sha2::Sha256;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -131,34 +133,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_bails_out_on_long_retry_after_and_error_helpers() {
-        let (base, captured) = spawn_mock(vec![
-            (
-                429,
-                "Retry-After: 60\r\nContent-Type: application/json\r\n",
-                "{\"error\":\"rate_limited\",\"message\":\"Too many\"}",
-            ),
-            (
-                502,
-                "Content-Type: text/html\r\n",
-                "<html><body>502 Bad Gateway</body></html>",
-            ),
-            (
-                402,
-                "Content-Type: application/json\r\n",
-                "{\"error\":\"insufficient_credits\",\"message\":\"Top up\"}",
-            ),
-        ])
+    async fn test_bails_out_on_long_retry_after_no_retry_non_idempotent_and_errors() {
+        // 1. Retry-After: 60 MUST bail out immediately even with max_retries(3) + auto_idempotency_key(true)
+        let (base_ra, cap_ra) = spawn_mock(vec![(
+            429,
+            "Retry-After: 60\r\nContent-Type: application/json\r\n",
+            "{\"error\":\"rate_limited\",\"message\":\"Too many\"}",
+        )])
         .await;
-
-        let client = SporkClient::builder("spork_live_abc")
-            .base_url(base)
+        let client_ra = SporkClient::builder("spork_live_abc")
+            .base_url(base_ra)
             .auto_idempotency_key(true)
-            .max_retries(0)
+            .max_retries(3)
             .build()
             .unwrap();
-
-        let err1 = client
+        let err1 = client_ra
             .screenshot(
                 &ScreenshotWebsiteRequest {
                     url: Some("https://example.com".into()),
@@ -171,15 +160,94 @@ mod tests {
         assert!(err1.is_rate_limited());
         assert!(err1.is_retryable());
         assert!(!err1.is_insufficient_credits());
+        assert_eq!(cap_ra.lock().unwrap().len(), 1);
 
-        let err2 = client.get_balance().await.unwrap_err();
+        // 2. Non-idempotent POST MUST NOT retry on 503 even with max_retries(2)
+        let (base_503, cap_503) = spawn_mock(vec![(
+            503,
+            "Content-Type: application/json\r\n",
+            "{\"error\":\"service_unavailable\",\"message\":\"Busy\"}",
+        )])
+        .await;
+        let client_no_idem = SporkClient::builder("spork_live_abc")
+            .base_url(base_503)
+            .max_retries(2)
+            .build()
+            .unwrap();
+        let err_503 = client_no_idem
+            .screenshot(
+                &ScreenshotWebsiteRequest {
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err_503.status(), Some(503));
+        assert!(err_503.is_retryable());
+        assert_eq!(cap_503.lock().unwrap().len(), 1);
+
+        // 3. HTML 502, 402 insufficient credits, and non-JSON 200
+        let (base_errs, cap_errs) = spawn_mock(vec![
+            (
+                502,
+                "Content-Type: text/html\r\n",
+                "<html><body>502 Bad Gateway</body></html>",
+            ),
+            (
+                402,
+                "Content-Type: application/json\r\n",
+                "{\"error\":\"insufficient_credits\",\"message\":\"Top up\"}",
+            ),
+            (
+                200,
+                "Content-Type: text/html\r\n",
+                "<html>not json</html>",
+            ),
+        ])
+        .await;
+        let client_errs = SporkClient::builder("spork_live_abc")
+            .base_url(base_errs)
+            .max_retries(0)
+            .build()
+            .unwrap();
+
+        let err2 = client_errs.get_balance().await.unwrap_err();
         assert!(err2.is_retryable());
         assert_eq!(err2.status(), Some(502));
 
-        let err3 = client.get_balance().await.unwrap_err();
+        let err3 = client_errs.get_balance().await.unwrap_err();
         assert!(err3.is_insufficient_credits());
         assert!(!err3.is_retryable());
-        assert_eq!(captured.lock().unwrap().len(), 3);
+
+        let err4 = client_errs.get_balance().await.unwrap_err();
+        assert!(matches!(err4, SporkError::Json(_)));
+        assert_eq!(cap_errs.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_env_fallback_and_job_id_escaping() {
+        let prev = std::env::var("SPORK_API_KEY").ok();
+        std::env::set_var("SPORK_API_KEY", "spork_live_env_rust");
+        let (base, captured) = spawn_mock(vec![(
+            200,
+            "Content-Type: application/json\r\n",
+            "{\"job_id\":\"job_1\",\"tool\":\"screenshot\",\"status\":\"succeeded\",\"credits_used\":1}",
+        )])
+        .await;
+        let client = SporkClient::builder("").base_url(base).build().unwrap();
+        let job = client.get_job("job/../../admin").await.unwrap();
+        match prev {
+            Some(v) => std::env::set_var("SPORK_API_KEY", v),
+            None => std::env::remove_var("SPORK_API_KEY"),
+        }
+        assert_eq!(job.job_id, "job_1");
+        let reqs = captured.lock().unwrap();
+        assert!(reqs[0].contains("GET /v1/jobs/job%2F..%2F..%2Fadmin "));
+        assert!(reqs[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer spork_live_env_rust"));
     }
 
     #[tokio::test]
@@ -293,12 +361,25 @@ mod tests {
 
     #[tokio::test]
     async fn test_batch_preserves_order_and_propagates_error() {
-        let out = batch(vec![1, 2, 3, 4, 5], 2, |n| async move {
-            Ok::<_, &'static str>(n * 10)
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let in_flight_cb = Arc::clone(&in_flight);
+        let max_seen_cb = Arc::clone(&max_seen);
+        let out = batch(vec![1usize, 2, 3, 4, 5, 6], 2, move |n| {
+            let in_flight = Arc::clone(&in_flight_cb);
+            let max_seen = Arc::clone(&max_seen_cb);
+            async move {
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis((7 - n as u64) * 5)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok::<_, &'static str>(n * 10)
+            }
         })
         .await
         .unwrap();
-        assert_eq!(out, vec![10, 20, 30, 40, 50]);
+        assert_eq!(out, vec![10, 20, 30, 40, 50, 60]);
+        assert!(max_seen.load(Ordering::SeqCst) <= 2);
 
         let err = batch(vec![1, 2, 3], 2, |n| async move {
             if n == 2 {
@@ -324,7 +405,21 @@ mod tests {
             &format!("t={ts},v1={sig}"),
             secret,
             300,
-            Some(ts + 5)
+            Some(ts + 300)
+        ));
+        assert!(verify_webhook_signature(
+            body,
+            &format!("t={ts},v1={sig}"),
+            secret,
+            300,
+            Some(ts - 300)
+        ));
+        assert!(verify_webhook_signature(
+            body,
+            &format!("t={ts},v1={}", sig.to_ascii_uppercase()),
+            secret,
+            300,
+            Some(ts)
         ));
         assert!(verify_webhook_signature(
             body,
@@ -350,7 +445,14 @@ mod tests {
             &format!("t={ts},v1={sig}"),
             secret,
             300,
-            Some(ts + 500)
+            Some(ts + 301)
+        ));
+        assert!(!verify_webhook_signature(
+            body,
+            &format!("t={ts},v1={sig}"),
+            secret,
+            300,
+            Some(ts - 301)
         ));
 
         let mut fuzz = vec![

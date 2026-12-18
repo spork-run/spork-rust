@@ -2,7 +2,7 @@
 name = "spork-run"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Async Rust SDK for the Spork API."
 license = "MIT"
 authors = ["Spork (Family Media LLC) <dev@spork.run>"]

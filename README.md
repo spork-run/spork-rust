@@ -1,6 +1,8 @@
 # spork-run (Rust)
 
-Official async Rust SDK for the [Spork API](https://spork.run): 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Async Tokio Rust SDK for the [Spork API](https://spork.run): **HTML to PDF**, **website screenshots**, **URL to Markdown**, **structured JSON extraction**, **background removal**, **WebP/AVIF image transforms and upscaling**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
+
+Compiles with `#![forbid(unsafe_code)]` and pure-Rust `rustls-ring` TLS by default (zero OpenSSL or CMake required, clean `musl` / Alpine / `FROM scratch` Docker builds for Axum and Tokio services).
 
 - **Pure-Rust TLS by default**: Uses `reqwest 0.12` with `rustls-ring` (no CMake or system OpenSSL required; optional `native-tls` feature available). Verified MSRV **1.89**.
 - **Memory-safe & auditable**: `#![forbid(unsafe_code)]`, typed request/response structs generated from `https://api.spork.run/openapi.json`, zero-copy `bytes::Bytes` retries, redacted `fmt::Debug`.
@@ -54,6 +56,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 SPORK_API_KEY=spork_live_... cargo run --example smoke
 ```
 
+## All 8 Tools & Helpers
+
+| Capability | Methods | Endpoint | Cost |
+| :--- | :--- | :--- | :--- |
+| Website screenshots | `screenshot`, `screenshot_binary` | `POST /v1/screenshot` | 1 credit ($0.005) |
+| URL & document to Markdown (RAG) | `url_to_markdown` | `POST /v1/markdown` | 1 credit ($0.005) |
+| Structured JSON extraction | `url_to_json` | `POST /v1/extract` | 5 credits ($0.025) |
+| HTML / URL to PDF invoices | `html_to_pdf`, `html_to_pdf_binary` | `POST /v1/pdf` | 1 credit ($0.005) |
+| Background removal (BiRefNet) | `remove_background`, `remove_background_binary`, `remove_background_file`, `remove_background_file_binary` | `POST /v1/bg-remove` | 1 credit ($0.005) |
+| Image transform, WebP/AVIF & 2x upscale | `image_transform`, `image_transform_binary`, `image_transform_file`, `image_transform_file_binary` | `POST /v1/image` | 1 credit ($0.005) |
+| Audio transcription (Whisper, SRT/VTT) | `transcribe`, `transcribe_raw`, `transcribe_file`, `transcribe_file_raw` | `POST /v1/transcribe` | 1 credit/min ($0.30/hr) |
+| FLUX.2 image generation & editing | `generate_image`, `generate_image_binary` | `POST /v1/image-generate` | from 2 credits ($0.01) |
+
+Account, jobs & webhooks (0 credits): `get_balance`, `estimate_cost`, `list_jobs`, `get_job`, `delete_job`, `download_job`, `get_usage`, `get_billing_packs`, `get_webhook_secret`, `rotate_webhook_secret`, `test_webhook`, `list_webhook_deliveries`.
+
 ## Security & Supply Chain
 
 - **`#![forbid(unsafe_code)]`**: Standard Rust ecosystem crates only (`reqwest`, `serde`, `serde_json`, `tokio`, `hmac`, `sha2`, `uuid`, `bytes`), no build scripts, and no telemetry.
@@ -62,6 +79,7 @@ SPORK_API_KEY=spork_live_... cargo run --example smoke
 
 ## Links
 
+- Rust SDK Guide: https://spork.run/sdk/rust
 - Docs & Quickstart: https://spork.run/docs/quickstart
 - Pricing: https://spork.run/pricing
 - OpenAPI 3.1 Spec: https://api.spork.run/openapi.json

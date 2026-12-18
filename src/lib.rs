@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Official Rust SDK for the [Spork](https://spork.run) media and web API.
+//! Official async Rust SDK for the [Spork API](https://spork.run): website screenshots, HTML to PDF,
+//! URL to Markdown, structured JSON extraction, background removal, WebP/AVIF image transforms,
+//! Whisper audio transcription (SRT/VTT), and FLUX.2 image generation.
+//!
+//! Uses `reqwest 0.12` with pure-Rust `rustls-ring` TLS by default (no OpenSSL or CMake required,
+//! compatible with `musl` and Alpine Docker images) and enforces `#![forbid(unsafe_code)]`.
 //!
 //! ```no_run
 //! use spork_run::{ScreenshotWebsiteRequest, SporkClient, ViewportPreset};

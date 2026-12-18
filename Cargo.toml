@@ -3,14 +3,14 @@ name = "spork-run"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-description = "Async Rust SDK for the Spork API."
+description = "Async Rust SDK (rustls, forbid(unsafe_code)) for HTML to PDF, website screenshots, URL to Markdown/JSON, background removal, image transforms, Whisper transcription, and FLUX.2."
 license = "MIT"
 authors = ["Spork (Family Media LLC) <dev@spork.run>"]
 homepage = "https://spork.run/sdk/rust"
 repository = "https://github.com/spork-run/spork-rust"
 documentation = "https://docs.rs/spork-run"
-keywords = ["spork", "screenshot", "pdf", "markdown", "ai-agents"]
-categories = ["api-bindings", "web-programming::http-client"]
+keywords = ["html-to-pdf", "screenshot", "markdown", "background-removal", "rustls"]
+categories = ["api-bindings", "web-programming::http-client", "asynchronous", "multimedia::images", "multimedia::audio"]
 include = ["src/**", "examples/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]

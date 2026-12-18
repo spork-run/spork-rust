@@ -1,5 +1,16 @@
 # spork-run (Rust)
 
+[![CI](https://github.com/spork-run/spork-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-rust/actions/workflows/ci.yml)
+[![unsafe](https://img.shields.io/badge/unsafe-forbid-2557d6.svg)](https://spork.run/sdk/rust)
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B%20%C2%B7%20rustls-141413.svg)](https://spork.run/sdk/rust)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+
+<p>
+  <a href="https://spork.run/sdk/rust">
+    <img src="https://spork.run/og/sdk-rust.png" alt="Spork Rust SDK (spork-run)" width="720" />
+  </a>
+</p>
+
 Async Tokio Rust SDK for the [Spork API](https://spork.run): **HTML to PDF**, **website screenshots**, **URL to Markdown**, **structured JSON extraction**, **background removal**, **WebP/AVIF image transforms and upscaling**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
 
 Compiles with `#![forbid(unsafe_code)]` and pure-Rust `rustls-ring` TLS by default (zero OpenSSL or CMake required, clean `musl` / Alpine / `FROM scratch` Docker builds for Axum and Tokio services).

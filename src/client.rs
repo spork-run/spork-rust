@@ -123,10 +123,23 @@ impl SporkClientBuilder {
                 "api_key must be non-empty (or set SPORK_API_KEY)".to_string(),
             ));
         }
-        let base = self.base_url.trim().trim_end_matches('/').to_string();
-        if !(base.starts_with("https://") || base.starts_with("http://")) || base.len() < 10 {
+        if HeaderValue::from_str(&format!("Bearer {key}")).is_err() {
             return Err(SporkError::InvalidConfig(
-                "base_url must use https:// or http://".to_string(),
+                "api_key contains invalid HTTP header characters".to_string(),
+            ));
+        }
+        let base = self.base_url.trim().trim_end_matches('/').to_string();
+        if base.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+            return Err(SporkError::InvalidConfig(
+                "base_url contains control or whitespace characters".to_string(),
+            ));
+        }
+        let parsed_base = reqwest::Url::parse(&base).map_err(|_| {
+            SporkError::InvalidConfig("base_url must be a valid https:// or http:// URL".to_string())
+        })?;
+        if !matches!(parsed_base.scheme(), "https" | "http") || parsed_base.host_str().is_none() {
+            return Err(SporkError::InvalidConfig(
+                "base_url must use https:// or http:// with a valid host".to_string(),
             ));
         }
         let http = match self.http {
@@ -254,7 +267,7 @@ impl SporkClient {
             {
                 return Ok((status, headers, bytes));
             }
-            if status == StatusCode::TOO_MANY_REQUESTS && retry_after.unwrap_or(0) > 30 {
+            if retry_after.unwrap_or(0) > 30 {
                 return Ok((status, headers, bytes));
             }
             last = Some((status, headers, bytes));
@@ -878,7 +891,8 @@ fn backoff_delay(attempt: usize, retry_after: Option<u64>) -> Duration {
         .unwrap_or(0);
     if let Some(sec) = retry_after {
         if sec > 0 {
-            return Duration::from_secs(sec) + Duration::from_millis(jitter_ms);
+            return Duration::from_secs(sec.min(30))
+                .saturating_add(Duration::from_millis(jitter_ms));
         }
     }
     let ms = (300u64.saturating_mul(1u64 << attempt.min(4))).min(4_000);

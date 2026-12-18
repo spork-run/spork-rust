@@ -546,4 +546,68 @@ mod tests {
         assert_eq!(evt.event, "job.succeeded");
         assert_eq!(evt.job_id.as_deref(), Some("job_rust_9"));
     }
+
+    #[tokio::test]
+    async fn test_ephyra_regressions_webhook_overflow_strict_t_builder_and_503_retry_after() {
+        let secret = "whsec_ephyra_reg";
+        let payload = br#"{"event":"job.succeeded"}"#;
+
+        // 1. Extreme i64 timestamps must never overflow/panic on subtraction (Ephyra shrunk counterexample)
+        let extreme_ts = 4_689_595_591_293_707_452i64;
+        let extreme_sig = sign_webhook(secret, extreme_ts, payload);
+        assert!(!verify_webhook_signature(
+            payload,
+            &format!("t={extreme_ts},v1={extreme_sig}"),
+            secret,
+            0,
+            Some(-4_533_776_445_561_068_357i64),
+        ));
+
+        // 2. Reject `+` prefixed timestamps and duplicate conflicting `t=` parameters
+        let ts = 1_760_000_000i64;
+        let sig = sign_webhook(secret, ts, payload);
+        assert!(!verify_webhook_signature(
+            payload,
+            &format!("t=+{ts},v1={sig}"),
+            secret,
+            300,
+            Some(ts),
+        ));
+        assert!(!verify_webhook_signature(
+            payload,
+            &format!("t=1,t={ts},v1={sig}"),
+            secret,
+            300,
+            Some(ts),
+        ));
+
+        // 3. Reject control chars / CRLF in api_key and base_url at build time
+        assert!(matches!(
+            SporkClient::new("spork_live_abc\r\nX-Evil: 1"),
+            Err(SporkError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            SporkClient::builder("spork_live_ok")
+                .base_url("https://api.spork.run\r\nHost: evil")
+                .build(),
+            Err(SporkError::InvalidConfig(_))
+        ));
+
+        // 4. 503 with huge Retry-After (>30s) must bail fast instead of sleeping 3600s or overflowing Duration
+        let (base, captured) = spawn_mock(vec![(
+            503,
+            "Retry-After: 3600\r\nContent-Type: application/json\r\n",
+            r#"{"error":"overloaded","message":"busy"}"#,
+        )])
+        .await;
+        let client = SporkClient::builder("spork_live_test")
+            .base_url(base)
+            .max_retries(2)
+            .build()
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), client.get_balance()).await;
+        assert!(res.is_ok(), "503 with Retry-After: 3600 must bail immediately");
+        assert_eq!(res.unwrap().unwrap_err().status(), Some(503));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
 }

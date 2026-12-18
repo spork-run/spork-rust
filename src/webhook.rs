@@ -72,9 +72,14 @@ pub fn verify_webhook_signature(
         let k = k.trim();
         let v = v.trim();
         if k == "t" {
-            if let Ok(parsed) = v.parse::<i64>() {
-                if parsed > 0 {
-                    ts = Some(parsed);
+            if ts.is_some() {
+                return false;
+            }
+            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(parsed) = v.parse::<i64>() {
+                    if parsed > 0 {
+                        ts = Some(parsed);
+                    }
                 }
             }
         } else if k == "v1" && sigs.len() < 5 {
@@ -97,7 +102,7 @@ pub fn verify_webhook_signature(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
     });
-    if (now - ts).abs() > tolerance_seconds {
+    if now.abs_diff(ts) > (tolerance_seconds as u64) {
         return false;
     }
 

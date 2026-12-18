@@ -11,6 +11,7 @@ repository = "https://github.com/spork-run/spork-rust"
 documentation = "https://docs.rs/spork-run"
 keywords = ["spork", "screenshot", "pdf", "markdown", "ai-agents"]
 categories = ["api-bindings", "web-programming::http-client"]
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = ["rustls-ring"]

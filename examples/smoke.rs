@@ -7,9 +7,13 @@ use spork_run::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("SPORK_API_KEY")
         .map_err(|_| "Set SPORK_API_KEY to run the live smoke test.")?;
-    let client = SporkClient::builder(api_key)
-        .auto_idempotency_key(true)
-        .build()?;
+    let mut builder = SporkClient::builder(api_key).auto_idempotency_key(true);
+    if let Ok(base_url) = std::env::var("SPORK_BASE_URL") {
+        if !base_url.trim().is_empty() {
+            builder = builder.base_url(base_url);
+        }
+    }
+    let client = builder.build()?;
 
     let bal = client.get_balance().await?;
     assert!(!bal.account_id.is_empty());

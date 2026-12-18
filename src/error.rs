@@ -16,6 +16,27 @@ pub enum SporkError {
     },
 }
 
+impl SporkError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Api { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        matches!(self.status(), Some(429 | 502 | 503 | 504))
+    }
+
+    pub fn is_rate_limited(&self) -> bool {
+        self.status() == Some(429)
+    }
+
+    pub fn is_insufficient_credits(&self) -> bool {
+        self.status() == Some(402)
+    }
+}
+
 impl fmt::Display for SporkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -61,4 +82,12 @@ pub struct BinaryResult {
     pub job_id: Option<String>,
     pub credits_charged: u64,
     pub result_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawTextResult {
+    pub text: String,
+    pub content_type: String,
+    pub job_id: Option<String>,
+    pub credits_charged: u64,
 }

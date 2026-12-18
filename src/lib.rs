@@ -1,3 +1,25 @@
+//! Official Rust SDK for the [Spork](https://spork.run) media and web API.
+//!
+//! ```no_run
+//! use spork_run::{ScreenshotWebsiteRequest, SporkClient, ViewportPreset};
+//!
+//! # async fn run() -> Result<(), spork_run::SporkError> {
+//! let client = SporkClient::from_env()?;
+//! let shot = client
+//!     .screenshot(
+//!         &ScreenshotWebsiteRequest {
+//!             url: Some("https://example.com".into()),
+//!             viewport_preset: Some(ViewportPreset::Desktop.as_str().into()),
+//!             ..Default::default()
+//!         },
+//!         None,
+//!     )
+//!     .await?;
+//! println!("{}", shot.job_id);
+//! # Ok(())
+//! # }
+//! ```
+
 pub mod batch;
 pub mod client;
 pub mod constants;
@@ -8,7 +30,7 @@ pub mod webhook;
 pub use batch::batch;
 pub use client::{CallOptions, ListJobsParams, SporkClient, SporkClientBuilder, SDK_VERSION};
 pub use constants::*;
-pub use error::{BinaryResult, SporkError};
+pub use error::{BinaryResult, RawTextResult, SporkError};
 pub use types::*;
 pub use webhook::verify_webhook_signature;
 
@@ -16,18 +38,28 @@ pub use webhook::verify_webhook_signature;
 mod tests {
     use super::*;
     use hmac::{Hmac, KeyInit, Mac};
+    use serde_json::json;
     use sha2::Sha256;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_mock(responses: Vec<(u16, &'static str, &'static str)>) -> String {
+    async fn spawn_mock(
+        responses: Vec<(u16, &'static str, &'static str)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
         tokio::spawn(async move {
             for (status, extra_headers, body) in responses {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = sock.read(&mut buf).await;
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
                 let resp = format!(
                     "HTTP/1.1 {status} OK\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -36,16 +68,28 @@ mod tests {
                 let _ = sock.shutdown().await;
             }
         });
-        format!("http://{addr}")
+        (format!("http://{addr}"), captured)
+    }
+
+    fn sign_webhook(secret: &str, ts: i64, body: &[u8]) -> String {
+        type HmacSha256 = Hmac<Sha256>;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(body);
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[tokio::test]
-    async fn test_screenshot_and_retry_429() {
-        let base = spawn_mock(vec![
+    async fn test_screenshot_retry_429_with_identical_idempotency_key() {
+        let (base, captured) = spawn_mock(vec![
             (
                 429,
                 "Retry-After: 0\r\nContent-Type: application/json\r\n",
-                "{\"error\":\"concurrency_limit_exceeded\",\"message\":\"x\"}",
+                "{\"error\":\"concurrency_limit_exceeded\",\"message\":\"Busy\"}",
             ),
             (
                 200,
@@ -73,11 +117,144 @@ mod tests {
             .unwrap();
         assert_eq!(out.job_id, "job_1");
         assert_eq!(out.credits_used, 1);
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let extract_key = |raw: &str| -> Option<String> {
+            raw.lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("idempotency-key:"))
+                .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+        };
+        let k1 = extract_key(&reqs[0]).expect("first request has idempotency key");
+        let k2 = extract_key(&reqs[1]).expect("retry has idempotency key");
+        assert_eq!(k1, k2);
+    }
+
+    #[tokio::test]
+    async fn test_bails_out_on_long_retry_after_and_error_helpers() {
+        let (base, captured) = spawn_mock(vec![
+            (
+                429,
+                "Retry-After: 60\r\nContent-Type: application/json\r\n",
+                "{\"error\":\"rate_limited\",\"message\":\"Too many\"}",
+            ),
+            (
+                502,
+                "Content-Type: text/html\r\n",
+                "<html><body>502 Bad Gateway</body></html>",
+            ),
+            (
+                402,
+                "Content-Type: application/json\r\n",
+                "{\"error\":\"insufficient_credits\",\"message\":\"Top up\"}",
+            ),
+        ])
+        .await;
+
+        let client = SporkClient::builder("spork_live_abc")
+            .base_url(base)
+            .auto_idempotency_key(true)
+            .max_retries(0)
+            .build()
+            .unwrap();
+
+        let err1 = client
+            .screenshot(
+                &ScreenshotWebsiteRequest {
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err1.is_rate_limited());
+        assert!(err1.is_retryable());
+        assert!(!err1.is_insufficient_credits());
+
+        let err2 = client.get_balance().await.unwrap_err();
+        assert!(err2.is_retryable());
+        assert_eq!(err2.status(), Some(502));
+
+        let err3 = client.get_balance().await.unwrap_err();
+        assert!(err3.is_insufficient_credits());
+        assert!(!err3.is_retryable());
+        assert_eq!(captured.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_multipart_uploads_and_transcribe_raw() {
+        let (base, captured) = spawn_mock(vec![
+            (
+                200,
+                "Content-Type: application/json\r\n",
+                "{\"job_id\":\"job_bg\",\"status\":\"succeeded\",\"credits_used\":1,\"url\":\"https://cdn.spork.run/cut.png\"}",
+            ),
+            (
+                200,
+                "Content-Type: image/webp\r\nX-Job-Id: job_img\r\nX-Credits-Charged: 1\r\n",
+                "WEBP",
+            ),
+            (
+                200,
+                "Content-Type: text/vtt\r\nX-Job-Id: job_vtt\r\nX-Credits-Charged: 1\r\n",
+                "WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n",
+            ),
+            (
+                200,
+                "Content-Type: application/x-subrip\r\nX-Job-Id: job_srt\r\nX-Credits-Charged: 2\r\n",
+                "1\n00:00:00,000 --> 00:00:02,000\nHello\n",
+            ),
+        ])
+        .await;
+
+        let client = SporkClient::builder("spork_live_abc")
+            .base_url(base)
+            .build()
+            .unwrap();
+
+        let bg = client
+            .remove_background_file(b"PNGDATA", "photo.png", "image/png", Some(&json!({"crop": true})), None)
+            .await
+            .unwrap();
+        assert_eq!(bg.job_id, "job_bg");
+
+        let img = client
+            .image_transform_file_binary(b"JPGDATA", "hero.jpg", "image/jpeg", Some(&json!({"width": 600})), None)
+            .await
+            .unwrap();
+        assert_eq!(&img.data[..], b"WEBP");
+
+        let vtt = client
+            .transcribe_file_raw(b"MP3DATA", "clip.mp3", "audio/mpeg", Some(&json!({"format": "vtt"})), None)
+            .await
+            .unwrap();
+        assert!(vtt.text.starts_with("WEBVTT"));
+        assert_eq!(vtt.job_id.as_deref(), Some("job_vtt"));
+
+        let srt = client
+            .transcribe_raw(
+                &TranscribeAudioRequest {
+                    audio_url: Some("https://example.com/a.mp3".into()),
+                    response_format: Some("srt".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(srt.text.contains("00:00:00,000"));
+        assert_eq!(srt.credits_charged, 2);
+
+        let reqs = captured.lock().unwrap();
+        assert!(reqs[0].contains("name=\"image_file\"; filename=\"photo.png\""));
+        assert!(reqs[0].contains("PNGDATA"));
+        assert!(reqs[2].contains("name=\"file\"; filename=\"clip.mp3\""));
     }
 
     #[tokio::test]
     async fn test_binary_and_delete_job() {
-        let base = spawn_mock(vec![
+        let (base, _) = spawn_mock(vec![
             (
                 200,
                 "Content-Type: application/pdf\r\nX-Job-Id: job_pdf\r\nX-Credits-Charged: 1\r\n",
@@ -115,30 +292,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_batch_preserves_order() {
+    async fn test_batch_preserves_order_and_propagates_error() {
         let out = batch(vec![1, 2, 3, 4, 5], 2, |n| async move {
-            Ok::<_, ()>(n * 10)
+            Ok::<_, &'static str>(n * 10)
         })
         .await
         .unwrap();
         assert_eq!(out, vec![10, 20, 30, 40, 50]);
+
+        let err = batch(vec![1, 2, 3], 2, |n| async move {
+            if n == 2 {
+                Err("boom")
+            } else {
+                Ok(n)
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, "boom");
     }
 
     #[test]
-    fn test_verify_webhook_signature() {
+    fn test_verify_webhook_signature_rotated_utf8_and_fuzz() {
         let secret = "whsec_test_123";
-        let body = br#"{"event":"job.succeeded","job_id":"job_1"}"#;
+        let body = r#"{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}"#.as_bytes();
         let ts = 1_760_000_000i64;
-        type HmacSha256 = Hmac<Sha256>;
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(format!("{ts}.").as_bytes());
-        mac.update(body);
-        let sig: String = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sig = sign_webhook(secret, ts, body);
 
         assert!(verify_webhook_signature(
             body,
@@ -147,6 +326,18 @@ mod tests {
             300,
             Some(ts + 5)
         ));
+        assert!(verify_webhook_signature(
+            body,
+            &format!("t={ts},v1={},v1={sig}", "0".repeat(64)),
+            secret,
+            300,
+            Some(ts + 5)
+        ));
+        let too_many = format!(
+            "t={ts},{}v1={sig}",
+            format!("v1={},", "0".repeat(64)).repeat(5)
+        );
+        assert!(!verify_webhook_signature(body, &too_many, secret, 300, Some(ts + 5)));
         assert!(!verify_webhook_signature(
             b"tampered",
             &format!("t={ts},v1={sig}"),
@@ -161,5 +352,20 @@ mod tests {
             300,
             Some(ts + 500)
         ));
+
+        let mut fuzz = vec![
+            "".to_string(),
+            "t=".to_string(),
+            "v1=zz".to_string(),
+            "t=abc,v1=deadbeef".to_string(),
+            format!("t=-1,v1={sig}"),
+            format!("t={ts},v2={sig}"),
+        ];
+        for i in 0..200 {
+            fuzz.push(format!("t={},v1={}", ts + (i % 50), "a".repeat((i % 70) as usize)));
+        }
+        for h in fuzz {
+            assert!(!verify_webhook_signature(body, &h, secret, 300, Some(ts + 5)));
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::constants::{endpoints, JobStatus, Tool, DEFAULT_BASE_URL};
-use crate::error::{BinaryResult, SporkError};
+use crate::error::{BinaryResult, RawTextResult, SporkError};
 use crate::types::{
     BillingPacksResponse, EstimateCostRequest, EstimateCostResponse, GenerateImageRequest,
     GenerateImageResponse, GetBalanceResponse, GetJobResponse, HtmlToPdfRequest, HtmlToPdfResponse,
@@ -98,10 +98,16 @@ impl SporkClientBuilder {
     }
 
     pub fn build(self) -> Result<SporkClient, SporkError> {
-        let key = self.api_key.trim().to_string();
+        let mut key = self.api_key.trim().to_string();
+        if key.is_empty() {
+            key = std::env::var("SPORK_API_KEY")
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+        }
         if key.is_empty() {
             return Err(SporkError::InvalidConfig(
-                "api_key must be non-empty".to_string(),
+                "api_key must be non-empty (or set SPORK_API_KEY)".to_string(),
             ));
         }
         let base = self.base_url.trim().trim_end_matches('/').to_string();
@@ -132,6 +138,10 @@ impl SporkClient {
         Self::builder(api_key).build()
     }
 
+    pub fn from_env() -> Result<Self, SporkError> {
+        Self::builder("").build()
+    }
+
     pub fn builder(api_key: impl Into<String>) -> SporkClientBuilder {
         SporkClientBuilder {
             api_key: api_key.into(),
@@ -152,6 +162,7 @@ impl SporkClient {
         method: Method,
         path: &str,
         body_bytes: Option<Vec<u8>>,
+        content_type: Option<&str>,
         accept: &str,
         opts: Option<&CallOptions>,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), SporkError> {
@@ -187,7 +198,8 @@ impl SporkClient {
                 }
             }
             if let Some(ref b) = body_bytes {
-                req = req.header(CONTENT_TYPE, "application/json").body(b.clone());
+                let ct = content_type.unwrap_or("application/json");
+                req = req.header(CONTENT_TYPE, ct).body(b.clone());
             }
 
             let resp = match req.send().await {
@@ -233,13 +245,9 @@ impl SporkClient {
     ) -> Result<Res, SporkError> {
         let body = encode_payload(payload, mode)?;
         let (status, headers, bytes) = self
-            .execute(method, path, body, "application/json", opts)
+            .execute(method, path, body, Some("application/json"), "application/json", opts)
             .await?;
-        if !status.is_success() {
-            return Err(decode_api_error(status, &headers, &bytes));
-        }
-        let parsed: Res = serde_json::from_slice(&bytes)?;
-        Ok(parsed)
+        decode_json_response(status, &headers, &bytes)
     }
 
     async fn request_binary<Req: Serialize>(
@@ -256,24 +264,12 @@ impl SporkClient {
                 method,
                 path,
                 body,
+                Some("application/json"),
                 "application/octet-stream, image/*, application/pdf",
                 opts,
             )
             .await?;
-        if !status.is_success() {
-            return Err(decode_api_error(status, &headers, &bytes));
-        }
-        let credits = header_str(&headers, "x-credits-charged")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-        Ok(BinaryResult {
-            data: bytes,
-            content_type: header_str(&headers, "content-type")
-                .unwrap_or_else(|| "application/octet-stream".to_string()),
-            job_id: header_str(&headers, "x-job-id"),
-            credits_charged: credits,
-            result_url: header_str(&headers, "x-result-url").filter(|s| !s.is_empty()),
-        })
+        decode_binary_response(status, &headers, bytes)
     }
 
     pub async fn get_balance(&self) -> Result<GetBalanceResponse, SporkError> {
@@ -373,6 +369,36 @@ impl SporkClient {
         .await
     }
 
+    pub async fn remove_background_file(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<RemoveBackgroundResponse, SporkError> {
+        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "json");
+        let (status, headers, raw) = self
+            .execute(Method::POST, endpoints::BG_REMOVE, Some(body), Some(&ct), "application/json", opts)
+            .await?;
+        decode_json_response(status, &headers, &raw)
+    }
+
+    pub async fn remove_background_file_binary(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<BinaryResult, SporkError> {
+        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "binary");
+        let (status, headers, raw) = self
+            .execute(Method::POST, endpoints::BG_REMOVE, Some(body), Some(&ct), "application/octet-stream, image/*", opts)
+            .await?;
+        decode_binary_response(status, &headers, raw)
+    }
+
     pub async fn image_transform(
         &self,
         req: &TransformImageRequest,
@@ -395,6 +421,36 @@ impl SporkClient {
             opts,
         )
         .await
+    }
+
+    pub async fn image_transform_file(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<TransformImageResponse, SporkError> {
+        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "json");
+        let (status, headers, raw) = self
+            .execute(Method::POST, endpoints::IMAGE, Some(body), Some(&ct), "application/json", opts)
+            .await?;
+        decode_json_response(status, &headers, &raw)
+    }
+
+    pub async fn image_transform_file_binary(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<BinaryResult, SporkError> {
+        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "binary");
+        let (status, headers, raw) = self
+            .execute(Method::POST, endpoints::IMAGE, Some(body), Some(&ct), "application/octet-stream, image/*", opts)
+            .await?;
+        decode_binary_response(status, &headers, raw)
     }
 
     pub async fn html_to_pdf(
@@ -474,8 +530,70 @@ impl SporkClient {
         req: &TranscribeAudioRequest,
         opts: Option<&CallOptions>,
     ) -> Result<TranscribeAudioResponse, SporkError> {
-        self.request_json(Method::POST, endpoints::TRANSCRIBE, Some(req), None, opts)
-            .await
+        self.request_json(
+            Method::POST,
+            endpoints::TRANSCRIBE,
+            Some(req),
+            Some("json"),
+            opts,
+        )
+        .await
+    }
+
+    pub async fn transcribe_raw(
+        &self,
+        req: &TranscribeAudioRequest,
+        opts: Option<&CallOptions>,
+    ) -> Result<RawTextResult, SporkError> {
+        let body = encode_payload(Some(req), Some("raw"))?;
+        let (status, headers, raw) = self
+            .execute(
+                Method::POST,
+                endpoints::TRANSCRIBE,
+                body,
+                Some("application/json"),
+                "text/plain, text/vtt, application/x-subrip",
+                opts,
+            )
+            .await?;
+        decode_raw_text_response(status, &headers, raw)
+    }
+
+    pub async fn transcribe_file(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<TranscribeAudioResponse, SporkError> {
+        let (ct, body) = encode_multipart("file", file_bytes, filename, content_type, fields, "json");
+        let (status, headers, raw) = self
+            .execute(Method::POST, endpoints::TRANSCRIBE, Some(body), Some(&ct), "application/json", opts)
+            .await?;
+        decode_json_response(status, &headers, &raw)
+    }
+
+    pub async fn transcribe_file_raw(
+        &self,
+        file_bytes: &[u8],
+        filename: &str,
+        content_type: &str,
+        fields: Option<&Value>,
+        opts: Option<&CallOptions>,
+    ) -> Result<RawTextResult, SporkError> {
+        let (ct, body) = encode_multipart("file", file_bytes, filename, content_type, fields, "raw");
+        let (status, headers, raw) = self
+            .execute(
+                Method::POST,
+                endpoints::TRANSCRIBE,
+                Some(body),
+                Some(&ct),
+                "text/plain, text/vtt, application/x-subrip",
+                opts,
+            )
+            .await?;
+        decode_raw_text_response(status, &headers, raw)
     }
 
     pub async fn generate_image(
@@ -563,6 +681,117 @@ fn encode_payload<Req: Serialize>(
         }
     }
     Ok(Some(serde_json::to_vec(&val)?))
+}
+
+fn encode_multipart(
+    file_field: &str,
+    file_bytes: &[u8],
+    filename: &str,
+    file_content_type: &str,
+    fields: Option<&Value>,
+    mode: &str,
+) -> (String, Vec<u8>) {
+    let boundary = format!("spork-{}", Uuid::new_v4().simple());
+    let safe_name: String = filename
+        .chars()
+        .filter(|&c| c != '"' && c != '\r' && c != '\n')
+        .collect();
+    let safe_name = if safe_name.is_empty() {
+        "upload".to_string()
+    } else {
+        safe_name
+    };
+    let ct_part = if file_content_type.is_empty() {
+        "application/octet-stream"
+    } else {
+        file_content_type
+    };
+
+    let mut body = Vec::with_capacity(file_bytes.len() + 256);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{safe_name}\"\r\nContent-Type: {ct_part}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(file_bytes);
+    body.extend_from_slice(b"\r\n");
+
+    if let Some(Value::Object(map)) = fields {
+        for (k, v) in map {
+            if v.is_null() || k == "response" {
+                continue;
+            }
+            let val_str = match v {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(),
+                other => other.to_string(),
+            };
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{val_str}\r\n")
+                    .as_bytes(),
+            );
+        }
+    }
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"response\"\r\n\r\n{mode}\r\n--{boundary}--\r\n")
+            .as_bytes(),
+    );
+
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+fn decode_json_response<Res: DeserializeOwned>(
+    status: StatusCode,
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> Result<Res, SporkError> {
+    if !status.is_success() {
+        return Err(decode_api_error(status, headers, bytes));
+    }
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+fn decode_binary_response(
+    status: StatusCode,
+    headers: &HeaderMap,
+    bytes: Vec<u8>,
+) -> Result<BinaryResult, SporkError> {
+    if !status.is_success() {
+        return Err(decode_api_error(status, headers, &bytes));
+    }
+    let credits = header_str(headers, "x-credits-charged")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Ok(BinaryResult {
+        data: bytes,
+        content_type: header_str(headers, "content-type")
+            .unwrap_or_else(|| "application/octet-stream".to_string()),
+        job_id: header_str(headers, "x-job-id"),
+        credits_charged: credits,
+        result_url: header_str(headers, "x-result-url").filter(|s| !s.is_empty()),
+    })
+}
+
+fn decode_raw_text_response(
+    status: StatusCode,
+    headers: &HeaderMap,
+    bytes: Vec<u8>,
+) -> Result<RawTextResult, SporkError> {
+    if !status.is_success() {
+        return Err(decode_api_error(status, headers, &bytes));
+    }
+    let credits = header_str(headers, "x-credits-charged")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Ok(RawTextResult {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        content_type: header_str(headers, "content-type")
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string()),
+        job_id: header_str(headers, "x-job-id"),
+        credits_charged: credits,
+    })
 }
 
 fn decode_api_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> SporkError {

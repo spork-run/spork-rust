@@ -10,12 +10,14 @@ use crate::types::{
     UrlToJsonResponse, UrlToMarkdownRequest, UrlToMarkdownResponse, UsageResponse,
     WebhookSecretResponse,
 };
+use bytes::Bytes;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const SDK_VERSION: &str = "0.1.0";
@@ -53,13 +55,24 @@ pub struct ListJobsParams {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SporkClient {
     api_key: String,
     base_url: String,
     http: reqwest::Client,
     max_retries: usize,
     auto_idempotency_key: bool,
+}
+
+impl fmt::Debug for SporkClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SporkClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field("max_retries", &self.max_retries)
+            .field("auto_idempotency_key", &self.auto_idempotency_key)
+            .finish()
+    }
 }
 
 pub struct SporkClientBuilder {
@@ -179,7 +192,15 @@ impl SporkClient {
                 }
             });
 
-        let can_retry = method == Method::GET || (idem_key.is_some() && is_tool);
+        let body_bytes = body_bytes.map(Bytes::from);
+        let idem_header = match idem_key {
+            Some(ref key) => Some(HeaderValue::from_str(key).map_err(|_| {
+                SporkError::InvalidConfig("idempotency_key contains invalid HTTP header bytes".into())
+            })?),
+            None => None,
+        };
+
+        let can_retry = method == Method::GET || (idem_header.is_some() && is_tool);
         let attempts = if can_retry { 1 + self.max_retries } else { 1 };
         let url = format!("{}{}", self.base_url, path);
 
@@ -192,10 +213,8 @@ impl SporkClient {
                 .header(ACCEPT, accept)
                 .header(USER_AGENT, SDK_HEADER)
                 .header("X-Spork-SDK", SDK_HEADER);
-            if let Some(ref key) = idem_key {
-                if let Ok(val) = HeaderValue::from_str(key) {
-                    req = req.header("Idempotency-Key", val);
-                }
+            if let Some(ref val) = idem_header {
+                req = req.header("Idempotency-Key", val.clone());
             }
             if let Some(ref b) = body_bytes {
                 let ct = content_type.unwrap_or("application/json");
@@ -214,14 +233,24 @@ impl SporkClient {
             };
             let status = resp.status();
             let headers = resp.headers().clone();
-            let bytes = resp.bytes().await?.to_vec();
+            let bytes = match resp.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(err) => {
+                    if !can_retry || i == attempts - 1 {
+                        return Err(SporkError::Transport(err));
+                    }
+                    tokio::time::sleep(backoff_delay(i, None)).await;
+                    continue;
+                }
+            };
             let retry_after = parse_retry_after(&headers);
 
             if !can_retry
                 || i == attempts - 1
                 || (status != StatusCode::TOO_MANY_REQUESTS
                     && status != StatusCode::BAD_GATEWAY
-                    && status != StatusCode::SERVICE_UNAVAILABLE)
+                    && status != StatusCode::SERVICE_UNAVAILABLE
+                    && status != StatusCode::GATEWAY_TIMEOUT)
             {
                 return Ok((status, headers, bytes));
             }
@@ -701,10 +730,14 @@ fn encode_multipart(
     } else {
         safe_name
     };
-    let ct_part = if file_content_type.is_empty() {
+    let safe_ct: String = file_content_type
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    let ct_part = if safe_ct.is_empty() {
         "application/octet-stream"
     } else {
-        file_content_type
+        safe_ct.as_str()
     };
 
     let mut body = Vec::with_capacity(file_bytes.len() + 256);
@@ -722,6 +755,10 @@ fn encode_multipart(
             if v.is_null() || k == "response" {
                 continue;
             }
+            let safe_k: String = k
+                .chars()
+                .filter(|&c| c != '"' && c != '\r' && c != '\n')
+                .collect();
             let val_str = match v {
                 Value::String(s) => s.clone(),
                 Value::Bool(b) => b.to_string(),
@@ -729,7 +766,7 @@ fn encode_multipart(
                 other => other.to_string(),
             };
             body.extend_from_slice(
-                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{val_str}\r\n")
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_k}\"\r\n\r\n{val_str}\r\n")
                     .as_bytes(),
             );
         }
@@ -806,6 +843,12 @@ fn decode_api_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> Sp
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("Spork API error (HTTP {})", status.as_u16()));
+    let raw_body = if bytes.is_empty() {
+        None
+    } else {
+        let s = String::from_utf8_lossy(bytes);
+        Some(s.chars().take(2000).collect())
+    };
     SporkError::Api {
         status: status.as_u16(),
         code,
@@ -813,6 +856,7 @@ fn decode_api_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> Sp
         request_id: header_str(headers, "x-request-id"),
         retry_after_seconds: parse_retry_after(headers),
         details,
+        raw_body,
     }
 }
 
@@ -828,13 +872,17 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<u64> {
 }
 
 fn backoff_delay(attempt: usize, retry_after: Option<u64>) -> Duration {
+    let jitter_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.subsec_nanos() % 400) as u64)
+        .unwrap_or(0);
     if let Some(sec) = retry_after {
         if sec > 0 {
-            return Duration::from_secs(sec.min(15));
+            return Duration::from_secs(sec) + Duration::from_millis(jitter_ms);
         }
     }
     let ms = (300u64.saturating_mul(1u64 << attempt.min(4))).min(4_000);
-    Duration::from_millis(ms)
+    Duration::from_millis(ms + jitter_ms)
 }
 
 fn percent_encode(s: &str) -> String {

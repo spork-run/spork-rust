@@ -1,6 +1,8 @@
 use serde_json::Value;
 use std::fmt;
+use std::time::Duration;
 
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum SporkError {
     InvalidConfig(String),
@@ -13,10 +15,12 @@ pub enum SporkError {
         request_id: Option<String>,
         retry_after_seconds: Option<u64>,
         details: Value,
+        raw_body: Option<String>,
     },
 }
 
 impl SporkError {
+    /// HTTP status code if this is an API error.
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Api { status, .. } => Some(*status),
@@ -24,14 +28,48 @@ impl SporkError {
         }
     }
 
-    pub fn is_retryable(&self) -> bool {
-        matches!(self.status(), Some(429 | 502 | 503 | 504))
+    /// Machine-readable Spork error code if this is an API error.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Api { code, .. } => Some(code.as_str()),
+            _ => None,
+        }
     }
 
+    /// `X-Request-Id` header value for support/log correlation if available.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Api { request_id, .. } => request_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Server-requested retry delay from the `Retry-After` header, if present.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Api {
+                retry_after_seconds: Some(secs),
+                ..
+            } => Some(Duration::from_secs(*secs)),
+            _ => None,
+        }
+    }
+
+    /// True when the error is transient (429, 5xx, or a timeout/connection transport error).
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => matches!(*status, 429 | 500 | 502 | 503 | 504),
+            Self::Transport(err) => err.is_timeout() || err.is_connect(),
+            _ => false,
+        }
+    }
+
+    /// True when rate or concurrency limits were hit (HTTP 429).
     pub fn is_rate_limited(&self) -> bool {
         self.status() == Some(429)
     }
 
+    /// True when the workspace needs more credits (HTTP 402).
     pub fn is_insufficient_credits(&self) -> bool {
         self.status() == Some(402)
     }

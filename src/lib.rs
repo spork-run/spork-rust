@@ -27,17 +27,19 @@ pub mod error;
 pub mod types;
 pub mod webhook;
 
-pub use batch::batch;
+pub use batch::{batch, batch_settled};
 pub use client::{CallOptions, ListJobsParams, SporkClient, SporkClientBuilder, SDK_VERSION};
 pub use constants::*;
 pub use error::{BinaryResult, RawTextResult, SporkError};
 pub use types::*;
-pub use webhook::verify_webhook_signature;
+pub use webhook::{
+    parse_webhook_event, verify_webhook_signature, WebhookEvent, WEBHOOK_SIGNATURE_HEADER,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hmac::{Hmac, KeyInit, Mac};
+    use hmac::{Hmac, Mac};
     use serde_json::json;
     use sha2::Sha256;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -294,7 +296,7 @@ mod tests {
         assert_eq!(&img.data[..], b"WEBP");
 
         let vtt = client
-            .transcribe_file_raw(b"MP3DATA", "clip.mp3", "audio/mpeg", Some(&json!({"format": "vtt"})), None)
+            .transcribe_file_raw(b"MP3DATA", "clip.mp3", "audio/mpeg", Some(&json!({"response_format": "vtt"})), None)
             .await
             .unwrap();
         assert!(vtt.text.starts_with("WEBVTT"));
@@ -495,5 +497,46 @@ mod tests {
         let err = client.get_balance().await.unwrap_err();
         assert_eq!(err.status(), Some(302));
         assert_eq!(trap_captured.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_redacted_debug_invalid_idem_batch_settled_and_parse_webhook() {
+        let client = SporkClient::new("spork_live_never_log_this").unwrap();
+        let dbg = format!("{client:?}");
+        assert!(!dbg.contains("spork_live_never_log_this"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        // Invalid header chars in Idempotency-Key must return InvalidConfig, never silently drop
+        let bad_opts = CallOptions::with_idempotency_key("bad\r\nkey");
+        let err = client
+            .screenshot(
+                &ScreenshotWebsiteRequest {
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                Some(&bad_opts),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SporkError::InvalidConfig(_)));
+
+        let settled = batch_settled(vec![1, 2, 3], 2, |n| async move {
+            if n == 2 {
+                Err("item2")
+            } else {
+                Ok(n * 10)
+            }
+        })
+        .await;
+        assert_eq!(settled, vec![Ok(10), Err("item2"), Ok(30)]);
+
+        let secret = "whsec_evt_rust";
+        let ts = 1_760_000_000i64;
+        let payload = br#"{"event":"job.succeeded","job_id":"job_rust_9"}"#;
+        let sig = sign_webhook(secret, ts, payload);
+        let evt = parse_webhook_event(payload, &format!("t={ts},v1={sig}"), secret, 300, Some(ts))
+            .unwrap();
+        assert_eq!(evt.event, "job.succeeded");
+        assert_eq!(evt.job_id.as_deref(), Some("job_rust_9"));
     }
 }

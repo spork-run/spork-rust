@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - **Multipart uploads**: `remove_background_file`, `remove_background_file_binary`, `image_transform_file`, `image_transform_file_binary`, `transcribe_file`, `transcribe_file_raw`.
 - **Raw captions**: `transcribe_raw` and `transcribe_file_raw` return `RawTextResult`.
-- **Webhooks**: `parse_webhook_event(raw_body, header, secret, tolerance)` verifies HMAC-SHA256 using `hmac::Mac::verify_slice` and returns a typed `WebhookEvent`.
+- **Webhooks**: `parse_webhook_event(raw_body, webhook_id, webhook_timestamp, webhook_signature, secret, tolerance, None)` verifies Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`) via `hmac::Mac::verify_slice` and returns a typed `WebhookEvent`.
 - **Queue-worker helpers** on `SporkError`: `is_retryable()`, `is_rate_limited()`, `is_insufficient_credits()`, `code()`, `request_id()`, `retry_after()`, and `raw_body()`.
 
 ## Live Smoke Test

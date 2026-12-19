@@ -685,10 +685,22 @@ impl SporkClient {
     }
 
     pub async fn test_webhook(&self, webhook_url: &str) -> Result<TestWebhookResponse, SporkError> {
+        self.test_webhook_with_format(webhook_url, None).await
+    }
+
+    pub async fn test_webhook_with_format(
+        &self,
+        webhook_url: &str,
+        webhook_format: Option<&str>,
+    ) -> Result<TestWebhookResponse, SporkError> {
+        let body = match webhook_format {
+            Some(fmt) if !fmt.is_empty() => json!({ "webhook_url": webhook_url, "webhook_format": fmt }),
+            _ => json!({ "webhook_url": webhook_url }),
+        };
         self.request_json(
             Method::POST,
             endpoints::WEBHOOK_TEST,
-            Some(&json!({ "webhook_url": webhook_url })),
+            Some(&body),
             None,
             None,
         )

@@ -40,7 +40,8 @@ pub use constants::*;
 pub use error::{BinaryResult, RawTextResult, SporkError};
 pub use types::*;
 pub use webhook::{
-    parse_webhook_event, verify_webhook_signature, WebhookEvent, WEBHOOK_SIGNATURE_HEADER,
+    parse_webhook_event, verify_webhook_signature, WebhookEvent, WEBHOOK_ID_HEADER,
+    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
 };
 
 #[cfg(test)]
@@ -82,16 +83,31 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
-    fn sign_webhook(secret: &str, ts: i64, body: &[u8]) -> String {
+    fn encode_b64(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    fn sign_webhook_key(key: &[u8], id: &str, ts: i64, body: &[u8]) -> String {
         type HmacSha256 = Hmac<Sha256>;
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(format!("{ts}.").as_bytes());
+        let mut mac = HmacSha256::new_from_slice(key).unwrap();
+        mac.update(id.as_bytes());
+        mac.update(b".");
+        mac.update(ts.to_string().as_bytes());
+        mac.update(b".");
         mac.update(body);
-        mac.finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        encode_b64(&mac.finalize().into_bytes())
     }
 
     #[tokio::test]
@@ -404,79 +420,41 @@ mod tests {
 
     #[test]
     fn test_verify_webhook_signature_rotated_utf8_and_fuzz() {
-        let secret = "whsec_test_123";
+        let raw_key = [0x42u8; 32];
+        let secret = format!("whsec_{}", encode_b64(&raw_key));
+        let id = "dlv_0123456789abcdef01234567";
         let body = r#"{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}"#.as_bytes();
         let ts = 1_760_000_000i64;
-        let sig = sign_webhook(secret, ts, body);
+        let ts_str = ts.to_string();
+        let sig = sign_webhook_key(&raw_key, id, ts, body);
+        let old_sig = encode_b64(&[0x11u8; 32]);
 
-        assert!(verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={sig}"),
-            secret,
-            300,
-            Some(ts + 300)
-        ));
-        assert!(verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={sig}"),
-            secret,
-            300,
-            Some(ts - 300)
-        ));
-        assert!(verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={}", sig.to_ascii_uppercase()),
-            secret,
-            300,
-            Some(ts)
-        ));
-        assert!(verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={},v1={sig}", "0".repeat(64)),
-            secret,
-            300,
-            Some(ts + 5)
-        ));
-        let too_many = format!(
-            "t={ts},{}v1={sig}",
-            format!("v1={},", "0".repeat(64)).repeat(5)
-        );
-        assert!(!verify_webhook_signature(body, &too_many, secret, 300, Some(ts + 5)));
-        assert!(!verify_webhook_signature(
-            b"tampered",
-            &format!("t={ts},v1={sig}"),
-            secret,
-            300,
-            Some(ts + 5)
-        ));
-        assert!(!verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={sig}"),
-            secret,
-            300,
-            Some(ts + 301)
-        ));
-        assert!(!verify_webhook_signature(
-            body,
-            &format!("t={ts},v1={sig}"),
-            secret,
-            300,
-            Some(ts - 301)
-        ));
+        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 300)));
+        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts - 300)));
+        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{old_sig} v1,{sig}"), &secret, 300, Some(ts + 5)));
+
+        // Legacy whsec_spork_* UTF-8 fallback
+        let legacy_secret = "whsec_spork_legacy_secret";
+        let legacy_sig = sign_webhook_key(legacy_secret.as_bytes(), id, ts, body);
+        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{legacy_sig}"), legacy_secret, 300, Some(ts)));
+
+        let too_many = format!("{}v1,{sig}", format!("v1,{old_sig} ").repeat(5));
+        assert!(!verify_webhook_signature(body, id, &ts_str, &too_many, &secret, 300, Some(ts + 5)));
+        assert!(!verify_webhook_signature(b"tampered", id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 5)));
+        assert!(!verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 301)));
+        assert!(!verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts - 301)));
 
         let mut fuzz = vec![
             "".to_string(),
-            "t=".to_string(),
-            "v1=zz".to_string(),
-            "t=abc,v1=deadbeef".to_string(),
-            format!("t=-1,v1={sig}"),
-            format!("t={ts},v2={sig}"),
+            "v1,".to_string(),
+            "v1,zz".to_string(),
+            format!("v2,{sig}"),
         ];
         for i in 0..200 {
-            fuzz.push(format!("t={},v1={}", ts + (i % 50), "a".repeat((i % 70) as usize)));
+            fuzz.push(format!("v1,{}", "A".repeat((i % 60) as usize)));
         }
         for h in fuzz {
-            assert!(!verify_webhook_signature(body, &h, secret, 300, Some(ts + 5)));
+            assert!(!verify_webhook_signature(body, id, &ts_str, &h, &secret, 300, Some(ts + 5)));
         }
     }
 
@@ -537,11 +515,13 @@ mod tests {
         .await;
         assert_eq!(settled, vec![Ok(10), Err("item2"), Ok(30)]);
 
-        let secret = "whsec_evt_rust";
+        let raw_key = [0x33u8; 32];
+        let secret = format!("whsec_{}", encode_b64(&raw_key));
+        let id = "dlv_evt_rust";
         let ts = 1_760_000_000i64;
         let payload = br#"{"event":"job.succeeded","job_id":"job_rust_9"}"#;
-        let sig = sign_webhook(secret, ts, payload);
-        let evt = parse_webhook_event(payload, &format!("t={ts},v1={sig}"), secret, 300, Some(ts))
+        let sig = sign_webhook_key(&raw_key, id, ts, payload);
+        let evt = parse_webhook_event(payload, id, &ts.to_string(), &format!("v1,{sig}"), &secret, 300, Some(ts))
             .unwrap();
         assert_eq!(evt.event, "job.succeeded");
         assert_eq!(evt.job_id.as_deref(), Some("job_rust_9"));
@@ -549,34 +529,42 @@ mod tests {
 
     #[tokio::test]
     async fn test_ephyra_regressions_webhook_overflow_strict_t_builder_and_503_retry_after() {
-        let secret = "whsec_ephyra_reg";
+        let raw_key = [0x55u8; 32];
+        let secret = format!("whsec_{}", encode_b64(&raw_key));
+        let id = "dlv_ephyra_reg";
         let payload = br#"{"event":"job.succeeded"}"#;
 
         // 1. Extreme i64 timestamps must never overflow/panic on subtraction (Ephyra shrunk counterexample)
         let extreme_ts = 4_689_595_591_293_707_452i64;
-        let extreme_sig = sign_webhook(secret, extreme_ts, payload);
+        let extreme_sig = sign_webhook_key(&raw_key, id, extreme_ts, payload);
         assert!(!verify_webhook_signature(
             payload,
-            &format!("t={extreme_ts},v1={extreme_sig}"),
-            secret,
+            id,
+            &extreme_ts.to_string(),
+            &format!("v1,{extreme_sig}"),
+            &secret,
             0,
             Some(-4_533_776_445_561_068_357i64),
         ));
 
-        // 2. Reject `+` prefixed timestamps and duplicate conflicting `t=` parameters
+        // 2. Reject `+` prefixed timestamps and empty IDs
         let ts = 1_760_000_000i64;
-        let sig = sign_webhook(secret, ts, payload);
+        let sig = sign_webhook_key(&raw_key, id, ts, payload);
         assert!(!verify_webhook_signature(
             payload,
-            &format!("t=+{ts},v1={sig}"),
-            secret,
+            id,
+            &format!("+{ts}"),
+            &format!("v1,{sig}"),
+            &secret,
             300,
             Some(ts),
         ));
         assert!(!verify_webhook_signature(
             payload,
-            &format!("t=1,t={ts},v1={sig}"),
-            secret,
+            "",
+            &ts.to_string(),
+            &format!("v1,{sig}"),
+            &secret,
             300,
             Some(ts),
         ));

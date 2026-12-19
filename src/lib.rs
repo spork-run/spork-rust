@@ -597,5 +597,28 @@ mod tests {
         assert!(res.is_ok(), "503 with Retry-After: 3600 must bail immediately");
         assert_eq!(res.unwrap().unwrap_err().status(), Some(503));
         assert_eq!(captured.lock().unwrap().len(), 1);
+
+        // 5. v0.2.0 hardening: reject unsafe webhook-id and oversized signature headers
+        let ok_ts = 1_760_000_000i64;
+        let ok_sig = sign_webhook_key(&raw_key, id, ok_ts, payload);
+        assert!(!verify_webhook_signature(
+            payload,
+            "dlv_bad id",
+            &ok_ts.to_string(),
+            &format!("v1,{ok_sig}"),
+            &secret,
+            300,
+            Some(ok_ts),
+        ));
+        let huge_hdr = format!("v1,{ok_sig} {}", "x".repeat(4100));
+        assert!(!verify_webhook_signature(
+            payload,
+            id,
+            &ok_ts.to_string(),
+            &huge_hdr,
+            &secret,
+            300,
+            Some(ok_ts),
+        ));
     }
 }

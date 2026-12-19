@@ -15,6 +15,9 @@ pub const WEBHOOK_TIMESTAMP_HEADER: &str = "webhook-timestamp";
 /// Standard Webhooks HTTP header carrying the space-delimited `v1,<base64>` HMAC-SHA256 signature(s).
 pub const WEBHOOK_SIGNATURE_HEADER: &str = "webhook-signature";
 
+const MAX_WEBHOOK_ID_LENGTH: usize = 256;
+const MAX_SIGNATURE_HEADER_LENGTH: usize = 4096;
+
 /// Signed Spork webhook JSON payload.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WebhookEvent {
@@ -113,8 +116,11 @@ pub fn verify_webhook_signature(
     let ts_str = webhook_timestamp.trim();
     let sig_hdr = webhook_signature.trim();
     if id.is_empty()
+        || id.len() > MAX_WEBHOOK_ID_LENGTH
+        || id.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || ts_str.is_empty()
         || sig_hdr.is_empty()
+        || sig_hdr.len() > MAX_SIGNATURE_HEADER_LENGTH
         || webhook_secret.is_empty()
         || tolerance_seconds < 0
     {
@@ -146,12 +152,15 @@ pub fn verify_webhook_signature(
         let Some((ver, b64)) = part.split_once(',') else {
             continue;
         };
-        if ver != "v1" || sigs.len() >= 5 {
+        if ver != "v1" {
             continue;
         }
         if let Some(decoded) = decode_base64_strict(b64) {
             if let Ok(arr) = <[u8; 32]>::try_from(decoded.as_slice()) {
                 sigs.push(arr);
+                if sigs.len() >= 5 {
+                    break;
+                }
             }
         }
     }
@@ -160,17 +169,16 @@ pub fn verify_webhook_signature(
     }
 
     let key_bytes = decode_webhook_secret(webhook_secret);
-    sigs.iter().any(|candidate| {
-        let Ok(mut mac) = HmacSha256::new_from_slice(&key_bytes) else {
-            return false;
-        };
-        mac.update(id.as_bytes());
-        mac.update(b".");
-        mac.update(ts_str.as_bytes());
-        mac.update(b".");
-        mac.update(raw_body);
-        mac.verify_slice(candidate).is_ok()
-    })
+    let Ok(mut mac) = HmacSha256::new_from_slice(&key_bytes) else {
+        return false;
+    };
+    mac.update(id.as_bytes());
+    mac.update(b".");
+    mac.update(ts_str.as_bytes());
+    mac.update(b".");
+    mac.update(raw_body);
+    sigs.iter()
+        .any(|candidate| mac.clone().verify_slice(candidate).is_ok())
 }
 
 /// Verify Standard Webhooks headers and deserialize the JSON `WebhookEvent`.

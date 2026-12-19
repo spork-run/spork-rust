@@ -20,8 +20,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const SDK_VERSION: &str = "0.1.0";
-const SDK_HEADER: &str = "spork-rust/0.1.0";
+pub const SDK_VERSION: &str = "0.2.0";
+const SDK_HEADER: &str = "spork-rust/0.2.0";
 
 const IDEMPOTENT_TOOL_PATHS: &[&str] = &[
     endpoints::BG_REMOVE,

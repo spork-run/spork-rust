@@ -20,8 +20,9 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const SDK_VERSION: &str = "0.2.0";
-const SDK_HEADER: &str = "spork-rust/0.2.0";
+/// Version of this crate, sent to the API in the `User-Agent` and `X-Spork-SDK` headers.
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+const SDK_HEADER: &str = concat!("spork-rust/", env!("CARGO_PKG_VERSION"));
 
 const IDEMPOTENT_TOOL_PATHS: &[&str] = &[
     endpoints::BG_REMOVE,
@@ -34,12 +35,16 @@ const IDEMPOTENT_TOOL_PATHS: &[&str] = &[
     endpoints::IMAGE_GENERATE,
 ];
 
+/// Per-call options for billable tool requests.
 #[derive(Debug, Clone, Default)]
 pub struct CallOptions {
+    /// `Idempotency-Key` (8-128 chars). Reusing it on retry never double-bills, and it makes
+    /// the call safe for the client to retry automatically.
     pub idempotency_key: Option<String>,
 }
 
 impl CallOptions {
+    /// Options carrying the given idempotency key.
     pub fn with_idempotency_key(key: impl Into<String>) -> Self {
         Self {
             idempotency_key: Some(key.into()),
@@ -47,14 +52,20 @@ impl CallOptions {
     }
 }
 
+/// Filters and pagination for [`SporkClient::list_jobs`].
 #[derive(Debug, Clone, Default)]
 pub struct ListJobsParams {
+    /// Page size, clamped to 1..=50 (default 25).
     pub limit: Option<u32>,
+    /// Only jobs for this tool.
     pub tool: Option<Tool>,
+    /// Only jobs in this status.
     pub status: Option<JobStatus>,
+    /// Opaque `next_cursor` from the previous page.
     pub cursor: Option<String>,
 }
 
+/// Async client for the Spork API. Cheap to clone; clones share one connection pool.
 #[derive(Clone)]
 pub struct SporkClient {
     api_key: String,
@@ -75,6 +86,7 @@ impl fmt::Debug for SporkClient {
     }
 }
 
+/// Builder for [`SporkClient`], created by [`SporkClient::builder`].
 pub struct SporkClientBuilder {
     api_key: String,
     base_url: String,
@@ -85,31 +97,40 @@ pub struct SporkClientBuilder {
 }
 
 impl SporkClientBuilder {
+    /// API origin (default `https://api.spork.run`).
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = url.into();
         self
     }
 
+    /// Whole-request timeout, minimum 1s (default 60s). Ignored when [`http_client`](Self::http_client) is set.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
+    /// Automatic retries (capped at 5, default 2) for GETs and for tool calls that carry an
+    /// idempotency key, on transport errors, 429, 502, 503, 504 and 409 `job_in_progress`.
     pub fn max_retries(mut self, max_retries: usize) -> Self {
         self.max_retries = max_retries.min(5);
         self
     }
 
+    /// Generate an idempotency key for every tool call that has none, so those calls are
+    /// retried safely too (default off).
     pub fn auto_idempotency_key(mut self, enabled: bool) -> Self {
         self.auto_idempotency_key = enabled;
         self
     }
 
+    /// Use a preconfigured `reqwest::Client`. Its timeout and redirect policy are used as is;
+    /// keep redirects disabled so the API key is never forwarded to another host.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http = Some(client);
         self
     }
 
+    /// Validate the configuration and build the client. An empty API key falls back to `SPORK_API_KEY`.
     pub fn build(self) -> Result<SporkClient, SporkError> {
         let mut key = self.api_key.trim().to_string();
         if key.is_empty() {
@@ -165,14 +186,17 @@ impl SporkClientBuilder {
 }
 
 impl SporkClient {
+    /// Client with default settings for the given API key.
     pub fn new(api_key: impl Into<String>) -> Result<Self, SporkError> {
         Self::builder(api_key).build()
     }
 
+    /// Client that reads its API key from `SPORK_API_KEY`.
     pub fn from_env() -> Result<Self, SporkError> {
         Self::builder("").build()
     }
 
+    /// Start configuring a client.
     pub fn builder(api_key: impl Into<String>) -> SporkClientBuilder {
         SporkClientBuilder {
             api_key: api_key.into(),
@@ -184,6 +208,7 @@ impl SporkClient {
         }
     }
 
+    /// A fresh random (UUID v4) idempotency key.
     pub fn new_idempotency_key() -> String {
         Uuid::new_v4().to_string()
     }
@@ -264,10 +289,17 @@ impl SporkClient {
                 }
             };
             let retry_after = parse_retry_after(&headers);
+            // A retried idempotent call whose first attempt is still executing server-side
+            // (e.g. after a client timeout) gets 409 `job_in_progress`; wait and replay it
+            // instead of surfacing a spurious failure for a job that will still be billed.
+            let in_progress = idem_header.is_some()
+                && status == StatusCode::CONFLICT
+                && is_job_in_progress(&bytes);
 
             if !can_retry
                 || i == attempts - 1
-                || (status != StatusCode::TOO_MANY_REQUESTS
+                || (!in_progress
+                    && status != StatusCode::TOO_MANY_REQUESTS
                     && status != StatusCode::BAD_GATEWAY
                     && status != StatusCode::SERVICE_UNAVAILABLE
                     && status != StatusCode::GATEWAY_TIMEOUT)
@@ -278,7 +310,13 @@ impl SporkClient {
                 return Ok((status, headers, bytes));
             }
             last = Some((status, headers, bytes));
-            tokio::time::sleep(backoff_delay(i, retry_after)).await;
+            let delay = if in_progress {
+                // Jobs take seconds, not milliseconds: start the replay wait at ~1.2s.
+                backoff_delay(i + 2, retry_after)
+            } else {
+                backoff_delay(i, retry_after)
+            };
+            tokio::time::sleep(delay).await;
         }
 
         Ok(last.expect("at least one attempt runs"))
@@ -328,11 +366,13 @@ impl SporkClient {
         decode_binary_response(status, &headers, bytes)
     }
 
+    /// `GET /v1/balance`: spendable credits, tier, expiry and spend caps (free).
     pub async fn get_balance(&self) -> Result<GetBalanceResponse, SporkError> {
         self.request_json::<(), _>(Method::GET, endpoints::BALANCE, None, None, None)
             .await
     }
 
+    /// `POST /v1/estimate`: preview the credit cost of one call or a workload (free).
     pub async fn estimate_cost(
         &self,
         req: &EstimateCostRequest,
@@ -341,6 +381,7 @@ impl SporkClient {
             .await
     }
 
+    /// `GET /v1/jobs`: recent jobs, newest first. Pass `next_cursor` back to page.
     pub async fn list_jobs(
         &self,
         params: Option<&ListJobsParams>,
@@ -366,35 +407,41 @@ impl SporkClient {
             .await
     }
 
+    /// `GET /v1/jobs/{job_id}`: one job, with a fresh signed download URL when stored.
     pub async fn get_job(&self, job_id: &str) -> Result<GetJobResponse, SporkError> {
         let path = format!("{}/{}", endpoints::JOBS, percent_encode(job_id));
         self.request_json::<(), _>(Method::GET, &path, None, None, None)
             .await
     }
 
+    /// `DELETE /v1/jobs/{job_id}`: purge the stored output and scrub job metadata now.
     pub async fn delete_job(&self, job_id: &str) -> Result<PurgeJobResponse, SporkError> {
         let path = format!("{}/{}", endpoints::JOBS, percent_encode(job_id));
         self.request_json::<(), _>(Method::DELETE, &path, None, None, None)
             .await
     }
 
+    /// `GET /v1/jobs/{job_id}/download`: the stored output bytes.
     pub async fn download_job(&self, job_id: &str) -> Result<BinaryResult, SporkError> {
         let path = format!("{}/{}/download", endpoints::JOBS, percent_encode(job_id));
         self.request_binary::<()>(Method::GET, &path, None, None, None)
             .await
     }
 
+    /// `GET /v1/usage`: job and credit totals for the last `days` (clamped to 1..=30).
     pub async fn get_usage(&self, days: u32) -> Result<UsageResponse, SporkError> {
         let path = format!("{}?days={}", endpoints::USAGE, days.clamp(1, 30));
         self.request_json::<(), _>(Method::GET, &path, None, None, None)
             .await
     }
 
+    /// `GET /v1/billing/packs`: credit packs, subscriptions and per-tool prices.
     pub async fn get_billing_packs(&self) -> Result<BillingPacksResponse, SporkError> {
         self.request_json::<(), _>(Method::GET, endpoints::BILLING_PACKS, None, None, None)
             .await
     }
 
+    /// `POST /v1/bg-remove` from `image_url` or `image_file_b64`; returns JSON with a signed URL.
     pub async fn remove_background(
         &self,
         req: &RemoveBackgroundRequest,
@@ -410,6 +457,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/bg-remove`, returning the image bytes.
     pub async fn remove_background_binary(
         &self,
         req: &RemoveBackgroundRequest,
@@ -425,6 +473,8 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/bg-remove` as a multipart upload (`image_file`). `fields` is a JSON object of
+    /// extra form fields (for example `{"size": "hd"}`).
     pub async fn remove_background_file(
         &self,
         file_bytes: &[u8],
@@ -454,6 +504,7 @@ impl SporkClient {
         decode_json_response(status, &headers, &raw)
     }
 
+    /// Multipart `POST /v1/bg-remove`, returning the image bytes.
     pub async fn remove_background_file_binary(
         &self,
         file_bytes: &[u8],
@@ -483,6 +534,7 @@ impl SporkClient {
         decode_binary_response(status, &headers, raw)
     }
 
+    /// `POST /v1/image`: resize, convert, rotate, blur, sharpen, upscale or watermark.
     pub async fn image_transform(
         &self,
         req: &TransformImageRequest,
@@ -498,6 +550,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/image`, returning the image bytes.
     pub async fn image_transform_binary(
         &self,
         req: &TransformImageRequest,
@@ -513,6 +566,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/image` as a multipart upload (`image_file`) with extra form `fields`.
     pub async fn image_transform_file(
         &self,
         file_bytes: &[u8],
@@ -542,6 +596,7 @@ impl SporkClient {
         decode_json_response(status, &headers, &raw)
     }
 
+    /// Multipart `POST /v1/image`, returning the image bytes.
     pub async fn image_transform_file_binary(
         &self,
         file_bytes: &[u8],
@@ -571,6 +626,7 @@ impl SporkClient {
         decode_binary_response(status, &headers, raw)
     }
 
+    /// `POST /v1/pdf` from `url` or `html`; returns JSON with a signed URL.
     pub async fn html_to_pdf(
         &self,
         req: &HtmlToPdfRequest,
@@ -580,6 +636,7 @@ impl SporkClient {
             .await
     }
 
+    /// `POST /v1/pdf`, returning the PDF bytes.
     pub async fn html_to_pdf_binary(
         &self,
         req: &HtmlToPdfRequest,
@@ -595,6 +652,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/screenshot` of `url` or `html`; returns JSON with a signed URL.
     pub async fn screenshot(
         &self,
         req: &ScreenshotWebsiteRequest,
@@ -610,6 +668,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/screenshot`, returning the image bytes.
     pub async fn screenshot_binary(
         &self,
         req: &ScreenshotWebsiteRequest,
@@ -625,6 +684,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/markdown`: a web page or document as Markdown.
     pub async fn url_to_markdown(
         &self,
         req: &UrlToMarkdownRequest,
@@ -634,6 +694,7 @@ impl SporkClient {
             .await
     }
 
+    /// `POST /v1/extract`: structured data from a page, shaped by a JSON Schema.
     pub async fn url_to_json(
         &self,
         req: &UrlToJsonRequest,
@@ -643,6 +704,7 @@ impl SporkClient {
             .await
     }
 
+    /// `POST /v1/transcribe` from `audio_url` or `audio_b64`; returns JSON.
     pub async fn transcribe(
         &self,
         req: &TranscribeAudioRequest,
@@ -658,6 +720,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/transcribe`, returning plain text, SRT or VTT per `response_format`.
     pub async fn transcribe_raw(
         &self,
         req: &TranscribeAudioRequest,
@@ -677,6 +740,7 @@ impl SporkClient {
         decode_raw_text_response(status, &headers, raw)
     }
 
+    /// `POST /v1/transcribe` as a multipart upload (`file`) with extra form `fields`.
     pub async fn transcribe_file(
         &self,
         file_bytes: &[u8],
@@ -700,6 +764,7 @@ impl SporkClient {
         decode_json_response(status, &headers, &raw)
     }
 
+    /// Multipart `POST /v1/transcribe`, returning plain text, SRT or VTT.
     pub async fn transcribe_file_raw(
         &self,
         file_bytes: &[u8],
@@ -723,6 +788,7 @@ impl SporkClient {
         decode_raw_text_response(status, &headers, raw)
     }
 
+    /// `POST /v1/image-generate`: FLUX.2 text-to-image; returns JSON with a signed URL.
     pub async fn generate_image(
         &self,
         req: &GenerateImageRequest,
@@ -738,6 +804,7 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/image-generate`, returning the image bytes.
     pub async fn generate_image_binary(
         &self,
         req: &GenerateImageRequest,
@@ -753,11 +820,13 @@ impl SporkClient {
         .await
     }
 
+    /// `GET /v1/webhooks/secret`: the `whsec_` signing secret for verifying deliveries.
     pub async fn get_webhook_secret(&self) -> Result<WebhookSecretResponse, SporkError> {
         self.request_json::<(), _>(Method::GET, endpoints::WEBHOOK_SECRET, None, None, None)
             .await
     }
 
+    /// `POST /v1/webhooks/secret/rotate`: issue a new signing secret.
     pub async fn rotate_webhook_secret(&self) -> Result<RotateWebhookSecretResponse, SporkError> {
         self.request_json(
             Method::POST,
@@ -769,10 +838,13 @@ impl SporkClient {
         .await
     }
 
+    /// `POST /v1/webhooks/test`: send a signed test ping to `webhook_url`.
     pub async fn test_webhook(&self, webhook_url: &str) -> Result<TestWebhookResponse, SporkError> {
         self.test_webhook_with_format(webhook_url, None).await
     }
 
+    /// Like [`test_webhook`](Self::test_webhook) with an explicit `webhook_format`
+    /// (`auto`, `spork`, `slack`, `discord`, ...).
     pub async fn test_webhook_with_format(
         &self,
         webhook_url: &str,
@@ -794,6 +866,7 @@ impl SporkClient {
         .await
     }
 
+    /// `GET /v1/webhooks/deliveries`: recent delivery attempts (`limit` clamped to 1..=100).
     pub async fn list_webhook_deliveries(
         &self,
         limit: u32,
@@ -970,6 +1043,13 @@ fn decode_api_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> Sp
         details,
         raw_body,
     }
+}
+
+fn is_job_in_progress(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(|c| c == "job_in_progress"))
+        .unwrap_or(false)
 }
 
 fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {

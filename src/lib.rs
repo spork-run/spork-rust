@@ -736,4 +736,111 @@ mod tests {
             Some(ok_ts),
         ));
     }
+
+    #[tokio::test]
+    async fn test_job_in_progress_409_is_replayed_with_same_key() {
+        let (base, captured) = spawn_mock(vec![
+            (
+                409,
+                "Content-Type: application/json\r\n",
+                "{\"error\":\"job_in_progress\",\"message\":\"running\",\"job_id\":\"job_9\"}",
+            ),
+            (
+                200,
+                "Content-Type: application/json\r\n",
+                "{\"job_id\":\"job_9\",\"status\":\"succeeded\",\"credits_used\":1}",
+            ),
+        ])
+        .await;
+        let client = SporkClient::builder("spork_live_abc")
+            .base_url(base)
+            .build()
+            .unwrap();
+        let out = client
+            .html_to_pdf(
+                &HtmlToPdfRequest {
+                    html: Some("<p>hi</p>".into()),
+                    ..Default::default()
+                },
+                Some(&CallOptions::with_idempotency_key("pdf-key-0001")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.job_id, "job_9");
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs
+            .iter()
+            .all(|r| r.to_ascii_lowercase().contains("idempotency-key: pdf-key-0001")));
+    }
+
+    #[tokio::test]
+    async fn test_other_409_and_unkeyed_job_in_progress_are_not_retried() {
+        let (base, captured) = spawn_mock(vec![
+            (
+                409,
+                "Content-Type: application/json\r\n",
+                "{\"error\":\"job_settlement_lost\",\"message\":\"lost\",\"job_id\":\"job_7\"}",
+            ),
+            (
+                409,
+                "Content-Type: application/json\r\n",
+                "{\"error\":\"job_in_progress\",\"message\":\"running\",\"job_id\":\"job_8\"}",
+            ),
+        ])
+        .await;
+        let client = SporkClient::builder("spork_live_abc")
+            .base_url(base)
+            .build()
+            .unwrap();
+        let req = HtmlToPdfRequest {
+            html: Some("<p>hi</p>".into()),
+            ..Default::default()
+        };
+        let err = client
+            .html_to_pdf(&req, Some(&CallOptions::with_idempotency_key("pdf-key-0002")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("job_settlement_lost"));
+        assert_eq!(err.job_id(), Some("job_7"));
+        assert!(!err.is_retryable());
+
+        let err = client.html_to_pdf(&req, None).await.unwrap_err();
+        assert_eq!(err.status(), Some(409));
+        assert_eq!(err.job_id(), Some("job_8"));
+        assert!(err.is_retryable());
+        assert_eq!(captured.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_sdk_version_header_tracks_crate_version() {
+        assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
+        let (base, captured) = spawn_mock(vec![(
+            200,
+            "Content-Type: application/json\r\n",
+            "{\"webhook_signing_secret\":\"whsec_x\"}",
+        )])
+        .await;
+        let client = SporkClient::builder("spork_live_abc")
+            .base_url(base)
+            .build()
+            .unwrap();
+        client.get_webhook_secret().await.unwrap();
+        let raw = captured.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(raw.contains(&format!("x-spork-sdk: spork-rust/{SDK_VERSION}")));
+        assert!(raw.contains(&format!("user-agent: spork-rust/{SDK_VERSION}")));
+    }
+
+    #[test]
+    fn test_client_and_futures_are_send_sync() {
+        fn assert_send<T: Send>(_: &T) {}
+        fn assert_send_sync<T: Send + Sync + 'static>() {}
+        assert_send_sync::<SporkClient>();
+        assert_send_sync::<SporkError>();
+        let client = SporkClient::new("spork_live_abc").unwrap();
+        let shot = ScreenshotWebsiteRequest::default();
+        assert_send(&client.screenshot(&shot, None));
+        assert_send(&client.list_jobs(None));
+        assert_send(&client.transcribe_file(b"x", "a.mp3", "audio/mpeg", None, None));
+    }
 }

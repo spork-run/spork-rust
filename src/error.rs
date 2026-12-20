@@ -55,9 +55,21 @@ impl SporkError {
         }
     }
 
-    /// True when the error is transient (429, 5xx, or a timeout/connection transport error).
+    /// Job identifier the API attached to the error, if a job was created
+    /// (for example on refunded failures or 409 `job_in_progress`). Poll it with
+    /// [`SporkClient::get_job`](crate::SporkClient::get_job).
+    pub fn job_id(&self) -> Option<&str> {
+        match self {
+            Self::Api { details, .. } => details.get("job_id").and_then(Value::as_str),
+            _ => None,
+        }
+    }
+
+    /// True when the error is transient (429, 5xx, 409 `job_in_progress`, or a
+    /// timeout/connection transport error).
     pub fn is_retryable(&self) -> bool {
         match self {
+            Self::Api { status: 409, code, .. } => code == "job_in_progress",
             Self::Api { status, .. } => matches!(*status, 429 | 500 | 502 | 503 | 504),
             Self::Transport(err) => err.is_timeout() || err.is_connect(),
             _ => false,

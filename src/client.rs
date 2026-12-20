@@ -727,13 +727,14 @@ impl SporkClient {
         opts: Option<&CallOptions>,
     ) -> Result<RawTextResult, SporkError> {
         let body = encode_payload(Some(req), Some("raw"))?;
+        let accept = raw_transcript_accept(req.response_format.as_deref());
         let (status, headers, raw) = self
             .execute(
                 Method::POST,
                 endpoints::TRANSCRIBE,
                 body,
                 Some("application/json"),
-                "text/plain, text/vtt, application/x-subrip",
+                accept,
                 opts,
             )
             .await?;
@@ -775,13 +776,18 @@ impl SporkClient {
     ) -> Result<RawTextResult, SporkError> {
         let (ct, body) =
             encode_multipart("file", file_bytes, filename, content_type, fields, "raw");
+        let accept = raw_transcript_accept(
+            fields
+                .and_then(|f| f.get("response_format"))
+                .and_then(|v| v.as_str()),
+        );
         let (status, headers, raw) = self
             .execute(
                 Method::POST,
                 endpoints::TRANSCRIBE,
                 Some(body),
                 Some(&ct),
-                "text/plain, text/vtt, application/x-subrip",
+                accept,
                 opts,
             )
             .await?;
@@ -1088,4 +1094,27 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// Accept header for raw transcripts. The API falls back to Accept when `response_format`
+/// is unset, so send exactly one type: plain text unless SRT or VTT was requested.
+fn raw_transcript_accept(response_format: Option<&str>) -> &'static str {
+    match response_format.map(|f| f.trim().to_ascii_lowercase()).as_deref() {
+        Some("vtt") => "text/vtt",
+        Some("srt") => "application/x-subrip",
+        _ => "text/plain",
+    }
+}
+
+#[cfg(test)]
+mod raw_accept_tests {
+    use super::raw_transcript_accept;
+
+    #[test]
+    fn raw_transcript_accept_defaults_to_plain_text() {
+        assert_eq!(raw_transcript_accept(None), "text/plain");
+        assert_eq!(raw_transcript_accept(Some("text")), "text/plain");
+        assert_eq!(raw_transcript_accept(Some("VTT")), "text/vtt");
+        assert_eq!(raw_transcript_accept(Some("srt")), "application/x-subrip");
+    }
 }

@@ -1,10 +1,16 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use spork_run::{
-    batch_settled, AspectRatio, CallOptions, EstimateCostRequest, FluxModel, GenerateImageRequest,
-    HtmlToPdfRequest, RemoveBackgroundRequest, ScreenshotWebsiteRequest, SporkClient, SporkError,
-    Tool, TranscribeAudioRequest, UrlToJsonRequest, UrlToMarkdownRequest, ViewportPreset,
+    batch_settled, verify_webhook_signature, AspectRatio, CallOptions, EstimateCostRequest,
+    FluxModel, GenerateImageRequest, HtmlToPdfRequest, RemoveBackgroundRequest,
+    ScreenshotWebsiteRequest, SporkClient, SporkError, Tool, TranscribeAudioRequest,
+    UrlToJsonRequest, UrlToMarkdownRequest, ViewportPreset,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 const TINY_PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0,
@@ -12,6 +18,55 @@ const TINY_PNG: &[u8] = &[
     24, 90, 18, 0, 100, 50, 138, 193, 178, 224, 42, 36, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
     130,
 ];
+
+struct CapturedWebhook {
+    raw_body: Vec<u8>,
+    headers: HashMap<String, String>,
+}
+
+async fn read_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end = loop {
+        let n = sock.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 65_536 {
+            return None;
+        }
+    };
+    let head = std::str::from_utf8(&buf[..header_end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let clen: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = buf[(header_end + 4)..].to_vec();
+    while body.len() < clen {
+        let n = sock.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(clen);
+    Some((method, path, headers, body))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -118,11 +173,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         webp.job_id
     );
 
+    let webhook_public_url = std::env::var("SPORK_WEBHOOK_PUBLIC_URL")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let webhook_listen_port: u16 = std::env::var("SPORK_WEBHOOK_LISTEN_PORT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let webhook_secret = std::env::var("SPORK_WEBHOOK_SECRET")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let mut captured_rx: Option<oneshot::Receiver<CapturedWebhook>> = None;
+    let mut server_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    if !webhook_public_url.is_empty() && webhook_listen_port > 0 {
+        let listener = TcpListener::bind(("127.0.0.1", webhook_listen_port)).await?;
+        let (tx, rx) = oneshot::channel();
+        captured_rx = Some(rx);
+        server_task = Some(tokio::spawn(async move {
+            let mut tx = Some(tx);
+            while let Ok((mut sock, _)) = listener.accept().await {
+                if let Some((method, path, headers, body)) = read_http_request(&mut sock).await {
+                    if method == "GET" && path == "/health" {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            .await;
+                    } else if method == "POST" && path == "/webhook" {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                            .await;
+                        if let Some(sender) = tx.take() {
+                            let _ = sender.send(CapturedWebhook {
+                                raw_body: body,
+                                headers,
+                            });
+                        }
+                    } else {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    let _ = sock.shutdown().await;
+                }
+            }
+        }));
+
+        let health_url = webhook_public_url.replace("/webhook", "/health");
+        let probe_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        let mut ready = false;
+        for _ in 0..25 {
+            if let Ok(resp) = probe_client.get(&health_url).send().await {
+                if resp.status().is_success() && resp.text().await.unwrap_or_default() == "ok" {
+                    ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(ready, "Quick Tunnel did not become reachable at {health_url}");
+    }
+
     let shot = client
         .screenshot(
             &ScreenshotWebsiteRequest {
                 url: Some("https://example.com".into()),
                 viewport_preset: Some(ViewportPreset::Desktop.as_str().into()),
+                webhook_url: if captured_rx.is_some() {
+                    Some(webhook_public_url.clone())
+                } else {
+                    None
+                },
                 ..Default::default()
             },
             None,
@@ -130,6 +255,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert!(shot.url.is_some());
     println!("8. screenshot: job_id={} bytes={}", shot.job_id, shot.output_bytes);
+
+    if let Some(rx) = captured_rx {
+        let got = tokio::time::timeout(Duration::from_secs(15), rx)
+            .await
+            .map_err(|_| "timed out waiting for live webhook POST")??;
+        assert!(
+            !got.headers.contains_key("x-spork-signature"),
+            "legacy X-Spork-Signature must not be sent"
+        );
+        let wh_id = got.headers.get("webhook-id").cloned().unwrap_or_default();
+        let wh_ts = got.headers.get("webhook-timestamp").cloned().unwrap_or_default();
+        let wh_sig = got.headers.get("webhook-signature").cloned().unwrap_or_default();
+        assert!(!wh_id.is_empty());
+        assert!(!wh_ts.is_empty() && wh_ts.bytes().all(|b| b.is_ascii_digit()));
+        assert!(wh_sig.starts_with("v1,") && wh_sig.len() == 47);
+        if !webhook_secret.is_empty() {
+            assert!(
+                verify_webhook_signature(&got.raw_body, &wh_id, &wh_ts, &wh_sig, &webhook_secret, 300, None),
+                "verify_webhook_signature failed on live webhook"
+            );
+        }
+        let val: serde_json::Value = serde_json::from_slice(&got.raw_body)?;
+        assert_eq!(val["event"].as_str(), Some("job.succeeded"));
+        assert_eq!(val["id"].as_str(), Some(wh_id.as_str()));
+        assert_eq!(val["data"]["job_id"].as_str(), Some(shot.job_id.as_str()));
+        println!(
+            "8b. live Standard Webhooks delivery verified: webhook_id={} job_id={} hmac_checked={}",
+            wh_id,
+            shot.job_id,
+            !webhook_secret.is_empty()
+        );
+    }
+    if let Some(task) = server_task {
+        task.abort();
+    }
 
     let purged = client.delete_job(&shot.job_id).await?;
     assert!(purged.purged);

@@ -18,11 +18,20 @@ pub const WEBHOOK_SIGNATURE_HEADER: &str = "webhook-signature";
 const MAX_WEBHOOK_ID_LENGTH: usize = 256;
 const MAX_SIGNATURE_HEADER_LENGTH: usize = 4096;
 
-/// Signed Spork webhook JSON payload.
+/// Signed Spork webhook (`spork` format): `{"id", "event", "timestamp", "data"}`.
+///
+/// `parse_webhook_event` also copies `data.job_id`, `tool`, `status`, `url`, `expires_at`
+/// and `credits_used` onto the top-level fields for convenience.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WebhookEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default)]
     pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<WebhookEventData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,6 +44,53 @@ pub struct WebhookEvent {
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits_used: Option<i64>,
+}
+
+/// Event payload: the tool's JSON response for `job.succeeded`. Unknown fields are kept in `extra`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WebhookEventData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_used: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_charged: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<i64>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl WebhookEvent {
+    fn hoist_data(&mut self) {
+        let Some(d) = self.data.as_ref() else { return };
+        if self.job_id.is_none() {
+            self.job_id = d.job_id.clone();
+        }
+        if self.tool.is_none() {
+            self.tool = d.tool.clone();
+        }
+        if self.status.is_none() {
+            self.status = d.status.clone();
+        }
+        if self.url.is_none() {
+            self.url = d.url.clone();
+        }
+        if self.expires_at.is_none() {
+            self.expires_at = d.expires_at.clone();
+        }
+        if self.credits_used.is_none() {
+            self.credits_used = d.credits_used.or(d.credits_charged);
+        }
+    }
 }
 
 fn b64_val(b: u8) -> Option<u8> {
@@ -204,5 +260,7 @@ pub fn parse_webhook_event(
             "invalid or expired Standard Webhooks signature".to_string(),
         ));
     }
-    Ok(serde_json::from_slice(raw_body)?)
+    let mut evt: WebhookEvent = serde_json::from_slice(raw_body)?;
+    evt.hoist_data();
+    Ok(evt)
 }

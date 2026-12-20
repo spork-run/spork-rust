@@ -40,8 +40,8 @@ pub use constants::*;
 pub use error::{BinaryResult, RawTextResult, SporkError};
 pub use types::*;
 pub use webhook::{
-    parse_webhook_event, verify_webhook_signature, WebhookEvent, WEBHOOK_ID_HEADER,
-    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
+    parse_webhook_event, verify_webhook_signature, WebhookEvent, WebhookEventData,
+    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
 };
 
 #[cfg(test)]
@@ -84,7 +84,8 @@ mod tests {
     }
 
     fn encode_b64(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
         for chunk in bytes.chunks(3) {
             let b0 = chunk[0] as u32;
@@ -93,8 +94,16 @@ mod tests {
             let triple = (b0 << 16) | (b1 << 8) | b2;
             out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
             out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-            out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
-            out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 1 {
+                TABLE[((triple >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(triple & 0x3f) as usize] as char
+            } else {
+                '='
+            });
         }
         out
     }
@@ -225,11 +234,7 @@ mod tests {
                 "Content-Type: application/json\r\n",
                 "{\"error\":\"insufficient_credits\",\"message\":\"Top up\"}",
             ),
-            (
-                200,
-                "Content-Type: text/html\r\n",
-                "<html>not json</html>",
-            ),
+            (200, "Content-Type: text/html\r\n", "<html>not json</html>"),
         ])
         .await;
         let client_errs = SporkClient::builder("spork_live_abc")
@@ -307,19 +312,37 @@ mod tests {
             .unwrap();
 
         let bg = client
-            .remove_background_file(b"PNGDATA", "photo.png", "image/png", Some(&json!({"crop": true})), None)
+            .remove_background_file(
+                b"PNGDATA",
+                "photo.png",
+                "image/png",
+                Some(&json!({"crop": true})),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(bg.job_id, "job_bg");
 
         let img = client
-            .image_transform_file_binary(b"JPGDATA", "hero.jpg", "image/jpeg", Some(&json!({"width": 600})), None)
+            .image_transform_file_binary(
+                b"JPGDATA",
+                "hero.jpg",
+                "image/jpeg",
+                Some(&json!({"width": 600})),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(&img.data[..], b"WEBP");
 
         let vtt = client
-            .transcribe_file_raw(b"MP3DATA", "clip.mp3", "audio/mpeg", Some(&json!({"response_format": "vtt"})), None)
+            .transcribe_file_raw(
+                b"MP3DATA",
+                "clip.mp3",
+                "audio/mpeg",
+                Some(&json!({"response_format": "vtt"})),
+                None,
+            )
             .await
             .unwrap();
         assert!(vtt.text.starts_with("WEBVTT"));
@@ -423,26 +446,91 @@ mod tests {
         let raw_key = [0x42u8; 32];
         let secret = format!("whsec_{}", encode_b64(&raw_key));
         let id = "dlv_0123456789abcdef01234567";
-        let body = r#"{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}"#.as_bytes();
+        let body =
+            r#"{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}"#.as_bytes();
         let ts = 1_760_000_000i64;
         let ts_str = ts.to_string();
         let sig = sign_webhook_key(&raw_key, id, ts, body);
         let old_sig = encode_b64(&[0x11u8; 32]);
 
-        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 300)));
-        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts - 300)));
-        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{old_sig} v1,{sig}"), &secret, 300, Some(ts + 5)));
+        assert!(verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts + 300)
+        ));
+        assert!(verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts - 300)
+        ));
+        assert!(verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{old_sig} v1,{sig}"),
+            &secret,
+            300,
+            Some(ts + 5)
+        ));
 
         // Legacy whsec_spork_* UTF-8 fallback
         let legacy_secret = "whsec_spork_legacy_secret";
         let legacy_sig = sign_webhook_key(legacy_secret.as_bytes(), id, ts, body);
-        assert!(verify_webhook_signature(body, id, &ts_str, &format!("v1,{legacy_sig}"), legacy_secret, 300, Some(ts)));
+        assert!(verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{legacy_sig}"),
+            legacy_secret,
+            300,
+            Some(ts)
+        ));
 
         let too_many = format!("{}v1,{sig}", format!("v1,{old_sig} ").repeat(5));
-        assert!(!verify_webhook_signature(body, id, &ts_str, &too_many, &secret, 300, Some(ts + 5)));
-        assert!(!verify_webhook_signature(b"tampered", id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 5)));
-        assert!(!verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts + 301)));
-        assert!(!verify_webhook_signature(body, id, &ts_str, &format!("v1,{sig}"), &secret, 300, Some(ts - 301)));
+        assert!(!verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &too_many,
+            &secret,
+            300,
+            Some(ts + 5)
+        ));
+        assert!(!verify_webhook_signature(
+            b"tampered",
+            id,
+            &ts_str,
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts + 5)
+        ));
+        assert!(!verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts + 301)
+        ));
+        assert!(!verify_webhook_signature(
+            body,
+            id,
+            &ts_str,
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts - 301)
+        ));
 
         let mut fuzz = vec![
             "".to_string(),
@@ -454,7 +542,15 @@ mod tests {
             fuzz.push(format!("v1,{}", "A".repeat((i % 60) as usize)));
         }
         for h in fuzz {
-            assert!(!verify_webhook_signature(body, id, &ts_str, &h, &secret, 300, Some(ts + 5)));
+            assert!(!verify_webhook_signature(
+                body,
+                id,
+                &ts_str,
+                &h,
+                &secret,
+                300,
+                Some(ts + 5)
+            ));
         }
     }
 
@@ -519,12 +615,28 @@ mod tests {
         let secret = format!("whsec_{}", encode_b64(&raw_key));
         let id = "dlv_evt_rust";
         let ts = 1_760_000_000i64;
-        let payload = br#"{"event":"job.succeeded","job_id":"job_rust_9"}"#;
+        let payload = br#"{"id":"dlv_evt_rust","event":"job.succeeded","timestamp":"2025-10-09T08:53:20.000Z","data":{"job_id":"job_rust_9","status":"succeeded","url":"https://cdn.sporkrun.com/r/job_rust_9.png","credits_used":2,"latency_ms":812,"balance_remaining":998}}"#;
         let sig = sign_webhook_key(&raw_key, id, ts, payload);
-        let evt = parse_webhook_event(payload, id, &ts.to_string(), &format!("v1,{sig}"), &secret, 300, Some(ts))
-            .unwrap();
+        let evt = parse_webhook_event(
+            payload,
+            id,
+            &ts.to_string(),
+            &format!("v1,{sig}"),
+            &secret,
+            300,
+            Some(ts),
+        )
+        .unwrap();
         assert_eq!(evt.event, "job.succeeded");
         assert_eq!(evt.job_id.as_deref(), Some("job_rust_9"));
+        assert_eq!(evt.id.as_deref(), Some("dlv_evt_rust"));
+        assert_eq!(evt.credits_used, Some(2));
+        let data = evt.data.as_ref().expect("nested data");
+        assert_eq!(data.latency_ms, Some(812));
+        assert_eq!(
+            data.extra.get("balance_remaining").and_then(|v| v.as_i64()),
+            Some(998)
+        );
     }
 
     #[tokio::test]
@@ -594,7 +706,10 @@ mod tests {
             .build()
             .unwrap();
         let res = tokio::time::timeout(Duration::from_secs(2), client.get_balance()).await;
-        assert!(res.is_ok(), "503 with Retry-After: 3600 must bail immediately");
+        assert!(
+            res.is_ok(),
+            "503 with Retry-After: 3600 must bail immediately"
+        );
         assert_eq!(res.unwrap().unwrap_err().status(), Some(503));
         assert_eq!(captured.lock().unwrap().len(), 1);
 

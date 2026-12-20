@@ -60,7 +60,10 @@ where
         }
     }
 
-    Ok(slots.into_iter().map(|v| v.expect("all slots filled")).collect())
+    Ok(slots
+        .into_iter()
+        .map(|v| v.expect("all slots filled"))
+        .collect())
 }
 
 /// Run an async worker across items with bounded concurrency, preserving every

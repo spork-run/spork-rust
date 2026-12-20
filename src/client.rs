@@ -129,13 +129,18 @@ impl SporkClientBuilder {
             ));
         }
         let base = self.base_url.trim().trim_end_matches('/').to_string();
-        if base.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        if base
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
             return Err(SporkError::InvalidConfig(
                 "base_url contains control or whitespace characters".to_string(),
             ));
         }
         let parsed_base = reqwest::Url::parse(&base).map_err(|_| {
-            SporkError::InvalidConfig("base_url must be a valid https:// or http:// URL".to_string())
+            SporkError::InvalidConfig(
+                "base_url must be a valid https:// or http:// URL".to_string(),
+            )
         })?;
         if !matches!(parsed_base.scheme(), "https" | "http") || parsed_base.host_str().is_none() {
             return Err(SporkError::InvalidConfig(
@@ -208,7 +213,9 @@ impl SporkClient {
         let body_bytes = body_bytes.map(Bytes::from);
         let idem_header = match idem_key {
             Some(ref key) => Some(HeaderValue::from_str(key).map_err(|_| {
-                SporkError::InvalidConfig("idempotency_key contains invalid HTTP header bytes".into())
+                SporkError::InvalidConfig(
+                    "idempotency_key contains invalid HTTP header bytes".into(),
+                )
             })?),
             None => None,
         };
@@ -287,7 +294,14 @@ impl SporkClient {
     ) -> Result<Res, SporkError> {
         let body = encode_payload(payload, mode)?;
         let (status, headers, bytes) = self
-            .execute(method, path, body, Some("application/json"), "application/json", opts)
+            .execute(
+                method,
+                path,
+                body,
+                Some("application/json"),
+                "application/json",
+                opts,
+            )
             .await?;
         decode_json_response(status, &headers, &bytes)
     }
@@ -419,9 +433,23 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<RemoveBackgroundResponse, SporkError> {
-        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "json");
+        let (ct, body) = encode_multipart(
+            "image_file",
+            file_bytes,
+            filename,
+            content_type,
+            fields,
+            "json",
+        );
         let (status, headers, raw) = self
-            .execute(Method::POST, endpoints::BG_REMOVE, Some(body), Some(&ct), "application/json", opts)
+            .execute(
+                Method::POST,
+                endpoints::BG_REMOVE,
+                Some(body),
+                Some(&ct),
+                "application/json",
+                opts,
+            )
             .await?;
         decode_json_response(status, &headers, &raw)
     }
@@ -434,9 +462,23 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<BinaryResult, SporkError> {
-        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "binary");
+        let (ct, body) = encode_multipart(
+            "image_file",
+            file_bytes,
+            filename,
+            content_type,
+            fields,
+            "binary",
+        );
         let (status, headers, raw) = self
-            .execute(Method::POST, endpoints::BG_REMOVE, Some(body), Some(&ct), "application/octet-stream, image/*", opts)
+            .execute(
+                Method::POST,
+                endpoints::BG_REMOVE,
+                Some(body),
+                Some(&ct),
+                "application/octet-stream, image/*",
+                opts,
+            )
             .await?;
         decode_binary_response(status, &headers, raw)
     }
@@ -446,8 +488,14 @@ impl SporkClient {
         req: &TransformImageRequest,
         opts: Option<&CallOptions>,
     ) -> Result<TransformImageResponse, SporkError> {
-        self.request_json(Method::POST, endpoints::IMAGE, Some(req), Some("json"), opts)
-            .await
+        self.request_json(
+            Method::POST,
+            endpoints::IMAGE,
+            Some(req),
+            Some("json"),
+            opts,
+        )
+        .await
     }
 
     pub async fn image_transform_binary(
@@ -473,9 +521,23 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<TransformImageResponse, SporkError> {
-        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "json");
+        let (ct, body) = encode_multipart(
+            "image_file",
+            file_bytes,
+            filename,
+            content_type,
+            fields,
+            "json",
+        );
         let (status, headers, raw) = self
-            .execute(Method::POST, endpoints::IMAGE, Some(body), Some(&ct), "application/json", opts)
+            .execute(
+                Method::POST,
+                endpoints::IMAGE,
+                Some(body),
+                Some(&ct),
+                "application/json",
+                opts,
+            )
             .await?;
         decode_json_response(status, &headers, &raw)
     }
@@ -488,9 +550,23 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<BinaryResult, SporkError> {
-        let (ct, body) = encode_multipart("image_file", file_bytes, filename, content_type, fields, "binary");
+        let (ct, body) = encode_multipart(
+            "image_file",
+            file_bytes,
+            filename,
+            content_type,
+            fields,
+            "binary",
+        );
         let (status, headers, raw) = self
-            .execute(Method::POST, endpoints::IMAGE, Some(body), Some(&ct), "application/octet-stream, image/*", opts)
+            .execute(
+                Method::POST,
+                endpoints::IMAGE,
+                Some(body),
+                Some(&ct),
+                "application/octet-stream, image/*",
+                opts,
+            )
             .await?;
         decode_binary_response(status, &headers, raw)
     }
@@ -609,9 +685,17 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<TranscribeAudioResponse, SporkError> {
-        let (ct, body) = encode_multipart("file", file_bytes, filename, content_type, fields, "json");
+        let (ct, body) =
+            encode_multipart("file", file_bytes, filename, content_type, fields, "json");
         let (status, headers, raw) = self
-            .execute(Method::POST, endpoints::TRANSCRIBE, Some(body), Some(&ct), "application/json", opts)
+            .execute(
+                Method::POST,
+                endpoints::TRANSCRIBE,
+                Some(body),
+                Some(&ct),
+                "application/json",
+                opts,
+            )
             .await?;
         decode_json_response(status, &headers, &raw)
     }
@@ -624,7 +708,8 @@ impl SporkClient {
         fields: Option<&Value>,
         opts: Option<&CallOptions>,
     ) -> Result<RawTextResult, SporkError> {
-        let (ct, body) = encode_multipart("file", file_bytes, filename, content_type, fields, "raw");
+        let (ct, body) =
+            encode_multipart("file", file_bytes, filename, content_type, fields, "raw");
         let (status, headers, raw) = self
             .execute(
                 Method::POST,
@@ -694,7 +779,9 @@ impl SporkClient {
         webhook_format: Option<&str>,
     ) -> Result<TestWebhookResponse, SporkError> {
         let body = match webhook_format {
-            Some(fmt) if !fmt.is_empty() => json!({ "webhook_url": webhook_url, "webhook_format": fmt }),
+            Some(fmt) if !fmt.is_empty() => {
+                json!({ "webhook_url": webhook_url, "webhook_format": fmt })
+            }
             _ => json!({ "webhook_url": webhook_url }),
         };
         self.request_json(

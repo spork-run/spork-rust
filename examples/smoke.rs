@@ -24,7 +24,9 @@ struct CapturedWebhook {
     headers: HashMap<String, String>,
 }
 
-async fn read_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+async fn read_http_request(
+    sock: &mut tokio::net::TcpStream,
+) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
@@ -97,7 +99,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     assert_eq!(quote.credits, 3);
-    println!("2. estimate_cost: credits={} usd={}", quote.credits, quote.usd);
+    println!(
+        "2. estimate_cost: credits={} usd={}",
+        quote.credits, quote.usd
+    );
 
     let tools = vec![Tool::Screenshot, Tool::HtmlToPdf, Tool::UrlToMarkdown];
     let c_batch = Arc::clone(&client);
@@ -155,7 +160,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(pdf.data.starts_with(b"%PDF-"));
-    println!("6. html_to_pdf_binary: bytes={} job_id={:?}", pdf.data.len(), pdf.job_id);
+    println!(
+        "6. html_to_pdf_binary: bytes={} job_id={:?}",
+        pdf.data.len(),
+        pdf.job_id
+    );
 
     let fields = serde_json::json!({
         "width": 16,
@@ -235,7 +244,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        assert!(ready, "Quick Tunnel did not become reachable at {health_url}");
+        assert!(
+            ready,
+            "Quick Tunnel did not become reachable at {health_url}"
+        );
     }
 
     let shot = client
@@ -254,7 +266,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(shot.url.is_some());
-    println!("8. screenshot: job_id={} bytes={}", shot.job_id, shot.output_bytes);
+    println!(
+        "8. screenshot: job_id={} bytes={}",
+        shot.job_id, shot.output_bytes
+    );
 
     if let Some(rx) = captured_rx {
         let got = tokio::time::timeout(Duration::from_secs(15), rx)
@@ -265,15 +280,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "legacy X-Spork-Signature must not be sent"
         );
         let wh_id = got.headers.get("webhook-id").cloned().unwrap_or_default();
-        let wh_ts = got.headers.get("webhook-timestamp").cloned().unwrap_or_default();
-        let wh_sig = got.headers.get("webhook-signature").cloned().unwrap_or_default();
+        let wh_ts = got
+            .headers
+            .get("webhook-timestamp")
+            .cloned()
+            .unwrap_or_default();
+        let wh_sig = got
+            .headers
+            .get("webhook-signature")
+            .cloned()
+            .unwrap_or_default();
         assert!(!wh_id.is_empty());
         assert!(!wh_ts.is_empty() && wh_ts.bytes().all(|b| b.is_ascii_digit()));
         assert!(wh_sig.starts_with("v1,") && wh_sig.len() == 47);
         if !webhook_secret.is_empty() {
             assert!(
-                verify_webhook_signature(&got.raw_body, &wh_id, &wh_ts, &wh_sig, &webhook_secret, 300, None),
+                verify_webhook_signature(
+                    &got.raw_body,
+                    &wh_id,
+                    &wh_ts,
+                    &wh_sig,
+                    &webhook_secret,
+                    300,
+                    None
+                ),
                 "verify_webhook_signature failed on live webhook"
+            );
+        }
+        if !webhook_secret.is_empty() {
+            // Assert through the SDK's typed parser, not just the raw JSON.
+            let evt = spork_run::parse_webhook_event(
+                &got.raw_body,
+                &wh_id,
+                &wh_ts,
+                &wh_sig,
+                &webhook_secret,
+                300,
+                None,
+            )?;
+            assert_eq!(evt.id.as_deref(), Some(wh_id.as_str()));
+            assert_eq!(evt.job_id.as_deref(), Some(shot.job_id.as_str()));
+            assert_eq!(
+                evt.data.as_ref().and_then(|d| d.job_id.as_deref()),
+                Some(shot.job_id.as_str())
             );
         }
         let val: serde_json::Value = serde_json::from_slice(&got.raw_body)?;
@@ -293,7 +342,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let purged = client.delete_job(&shot.job_id).await?;
     assert!(purged.purged);
-    println!("9. delete_job: purged={} r2_deleted={}", purged.purged, purged.r2_deleted);
+    println!(
+        "9. delete_job: purged={} r2_deleted={}",
+        purged.purged, purged.r2_deleted
+    );
 
     let cutout = client
         .remove_background_binary(
@@ -306,7 +358,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(cutout.data.starts_with(b"\x89PNG"));
-    println!("10. remove_background_binary: bytes={} job_id={:?}", cutout.data.len(), cutout.job_id);
+    println!(
+        "10. remove_background_binary: bytes={} job_id={:?}",
+        cutout.data.len(),
+        cutout.job_id
+    );
 
     let srt = client
         .transcribe_raw(
@@ -319,7 +375,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(srt.text.contains("-->"));
-    println!("11. transcribe_raw (SRT): chars={} job_id={:?}", srt.text.len(), srt.job_id);
+    println!(
+        "11. transcribe_raw (SRT): chars={} job_id={:?}",
+        srt.text.len(),
+        srt.job_id
+    );
 
     let extracted = client
         .url_to_json(
@@ -336,7 +396,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(extracted.data.is_object());
-    println!("12. url_to_json: job_id={} data={}", extracted.job_id, extracted.data);
+    println!(
+        "12. url_to_json: job_id={} data={}",
+        extracted.job_id, extracted.data
+    );
 
     if bal.tier != "free" {
         let gen = client
@@ -352,7 +415,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         assert!(gen.data.len() > 500);
-        println!("13. generate_image_binary (FLUX.2): bytes={} job_id={:?}", gen.data.len(), gen.job_id);
+        println!(
+            "13. generate_image_binary (FLUX.2): bytes={} job_id={:?}",
+            gen.data.len(),
+            gen.job_id
+        );
     } else {
         println!("13. generate_image_binary (FLUX.2): skipped on tier=free");
     }

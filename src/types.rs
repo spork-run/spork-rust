@@ -1,4 +1,4 @@
-// Generated from OpenAPI 0.8.0 (fcf704e4e868). Do not edit manually.
+// Generated from OpenAPI 0.8.0 (071b9ec9fb9e). Do not edit manually.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,6 +75,9 @@ pub struct RemoveBackgroundResponse {
     pub content_type: String,
     #[serde(default)]
     pub output_bytes: i64,
+    /// True when the image came back in a different format from the one requested; see the content type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_fallback: bool,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]
@@ -143,6 +146,9 @@ pub struct TransformImageResponse {
     pub content_type: String,
     #[serde(default)]
     pub output_bytes: i64,
+    /// True when the image came back in a different format from the one requested; see the content type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_fallback: bool,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]
@@ -229,6 +235,9 @@ pub struct HtmlToPdfResponse {
     pub content_type: String,
     #[serde(default)]
     pub output_bytes: i64,
+    /// True when the page was still loading at the wait limit, so late content may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_load: bool,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]
@@ -316,6 +325,9 @@ pub struct ScreenshotWebsiteResponse {
     pub content_type: String,
     #[serde(default)]
     pub output_bytes: i64,
+    /// True when the page was still loading at the wait limit, so late content may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_load: bool,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]
@@ -373,6 +385,12 @@ pub struct UrlToMarkdownResponse {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// True when the page was still loading at the wait limit, so late content may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_load: bool,
+    /// HTTP status the page answered with, when the browser reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<i64>,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]
@@ -429,6 +447,12 @@ pub struct UrlToJsonResponse {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// True when the page was still loading at the wait limit, so late content may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_load: bool,
+    /// HTTP status the page answered with, when the browser reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<i64>,
     #[serde(default)]
     pub credits_used: i64,
     #[serde(default)]

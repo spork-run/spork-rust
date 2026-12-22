@@ -132,6 +132,8 @@ pub struct BinaryResult {
     pub job_id: Option<String>,
     pub credits_charged: u64,
     pub result_url: Option<String>,
+    /// True when the page was still loading at the wait limit (`X-Partial-Load`).
+    pub partial_load: bool,
 }
 
 #[derive(Debug, Clone)]

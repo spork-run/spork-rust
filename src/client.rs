@@ -999,6 +999,7 @@ fn decode_binary_response(
         job_id: header_str(headers, "x-job-id"),
         credits_charged: credits,
         result_url: header_str(headers, "x-result-url").filter(|s| !s.is_empty()),
+        partial_load: header_str(headers, "x-partial-load").is_some_and(|s| s.eq_ignore_ascii_case("true")),
     })
 }
 

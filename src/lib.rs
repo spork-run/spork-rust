@@ -290,7 +290,7 @@ mod tests {
             ),
             (
                 200,
-                "Content-Type: image/webp\r\nX-Job-Id: job_img\r\nX-Credits-Charged: 1\r\n",
+                "Content-Type: image/webp\r\nX-Job-Id: job_img\r\nX-Credits-Charged: 1\r\nX-Partial-Load: true\r\n",
                 "WEBP",
             ),
             (
@@ -334,6 +334,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&img.data[..], b"WEBP");
+        assert!(img.partial_load);
 
         let vtt = client
             .transcribe_file_raw(
